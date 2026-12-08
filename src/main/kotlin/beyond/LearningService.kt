@@ -52,31 +52,25 @@ class LearningService(
         }
     }
 
-    /** Makes [goalId] the profile's goal, replacing any earlier one, and builds a fresh learning path for it. */
-    fun chooseGoal(profileId: Long, goalId: String): Profile {
+    /** Makes [goalId] the profile's goal and recalculates its learning path. */
+    fun chooseGoal(profileId: Long, goalId: String): PathChange {
         val goal = catalog[goalId] ?: throw ValidationException("Goal $goalId is not in the goal catalog")
-        return updateProfile(profileId) { profile ->
-            val path = buildPath(analyzeGaps(profile, goal).gaps, graph)
-            profile.copy(goalId = goal.id, freeTextGoal = null, path = path)
-        }
+        return updatePath(profileId) { it.copy(goalId = goal.id, freeTextGoal = null) }
     }
 
     /**
-     * Makes a reviewed goal proposal the profile's goal, replacing any earlier one, and builds a fresh learning path
+     * Makes a reviewed goal proposal the profile's goal, replacing any earlier one, and recalculates the learning path
      * for it. The proposal comes back from the person, who may have edited it, so it is checked against the skill
      * graph again.
      */
-    fun applyFreeTextGoal(profileId: Long, name: String, requirements: List<Requirement>): Profile {
+    fun applyFreeTextGoal(profileId: Long, name: String, requirements: List<Requirement>): PathChange {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) throw ValidationException("A goal needs a name")
         if (requirements.isEmpty()) throw ValidationException("A goal needs at least one skill")
         val problems = graph.problemsWithGoal(requirements)
         if (problems.isNotEmpty()) throw ValidationException("This goal can't be applied: ${problems.joinToString("; ")}")
         val goal = freeTextGoal(trimmed, requirements)
-        return updateProfile(profileId) { profile ->
-            val path = buildPath(analyzeGaps(profile, goal).gaps, graph)
-            profile.copy(goalId = null, freeTextGoal = goal, path = path)
-        }
+        return updatePath(profileId) { it.copy(goalId = null, freeTextGoal = goal) }
     }
 
     /** Proposes a goal for [text], the person's own words; nothing is stored until they apply it. */
@@ -136,7 +130,7 @@ class LearningService(
     }
 
     /** Makes [skillId] a required skill with [targetLevel], replacing any earlier override for it. */
-    fun addGap(profileId: Long, skillId: Int, targetLevel: Int): Profile {
+    fun addGap(profileId: Long, skillId: Int, targetLevel: Int): PathChange {
         requireInGraph(skillId)
         if (targetLevel !in TARGET_LEVELS) {
             throw ValidationException("Target level must be between ${TARGET_LEVELS.first} and ${TARGET_LEVELS.last}, got $targetLevel")
@@ -145,7 +139,7 @@ class LearningService(
     }
 
     /** Takes [skillId] out of the gaps, replacing any earlier override for it. */
-    fun removeGap(profileId: Long, skillId: Int): Profile {
+    fun removeGap(profileId: Long, skillId: Int): PathChange {
         requireInGraph(skillId)
         return replaceGapOverride(profileId, GapOverride.Removed(skillId))
     }
@@ -154,13 +148,27 @@ class LearningService(
      * Drops the profile's override for [skillId], if any, so the goal decides again. Not checked against the skill
      * graph, so an override for a skill the graph has since lost can still be undone.
      */
-    fun undoGapOverride(profileId: Long, skillId: Int): Profile = updateProfile(profileId) { profile ->
-        profile.copy(gapOverrides = profile.gapOverrides.filterNot { it.skillId == skillId })
-    }
+    fun undoGapOverride(profileId: Long, skillId: Int): PathChange =
+        changeGapOverrides(profileId, skillId, null)
 
-    private fun replaceGapOverride(profileId: Long, gapOverride: GapOverride): Profile = updateProfile(profileId) { profile ->
-        val overrides = profile.gapOverrides.filterNot { it.skillId == gapOverride.skillId } + gapOverride
-        profile.copy(gapOverrides = overrides)
+    private fun replaceGapOverride(profileId: Long, gapOverride: GapOverride): PathChange =
+        changeGapOverrides(profileId, gapOverride.skillId, gapOverride)
+
+    private fun changeGapOverrides(profileId: Long, skillId: Int, replacement: GapOverride?): PathChange =
+        updatePath(profileId) { profile ->
+            profile.copy(gapOverrides = profile.gapOverrides.filterNot { it.skillId == skillId } + listOfNotNull(replacement))
+        }
+
+    private fun updatePath(profileId: Long, update: (Profile) -> Profile): PathChange {
+        lateinit var change: PathChange
+        updateProfile(profileId) { stored ->
+            val profile = update(stored)
+            val goal = goalOf(profile)
+            change = if (goal == null) PathChange(profile, null, null)
+            else recalculatePath(profile, analyzeGaps(profile, goal), graph)
+            change.profile
+        }
+        return change
     }
 
     /** The profile's gaps and met skills for its goal, or null while it has no goal. */

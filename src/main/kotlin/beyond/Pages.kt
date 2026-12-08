@@ -57,7 +57,7 @@ private val GoalKind.label: String
         GoalKind.FREE_TEXT -> "Your own words"
     }
 
-/** Server-rendered pages. Forms post back and redirect (POST/redirect/GET); errors come back as ?error=. */
+/** Server-rendered pages. Path changes show their result immediately; other forms redirect. */
 fun Route.pageRoutes(service: LearningService) {
     get("/") {
         call.respondHtml {
@@ -124,47 +124,42 @@ fun Route.pageRoutes(service: LearningService) {
     post("/profiles/{id}/free-text-goal") {
         val id = call.profileId()
         val form = call.receiveParameters()
-        call.formAction("/profiles/$id/goals") {
+        call.pathChangeAction("/profiles/$id/goals", service.graph) {
             val requirements = form.getAll("skill").orEmpty().map { raw ->
                 val skillId = raw.toIntOrNull() ?: invalid("Skill id must be a number, got $raw")
                 Requirement(skillId, form.int("level-$skillId"))
             }
             service.applyFreeTextGoal(id, form["name"].orEmpty(), requirements)
-            "/profiles/$id"
         }
     }
 
     post("/profiles/{id}/goal") {
         val id = call.profileId()
         val goalId = call.receiveParameters()["goalId"].orEmpty()
-        call.formAction("/profiles/$id/goals") {
+        call.pathChangeAction("/profiles/$id/goals", service.graph) {
             service.chooseGoal(id, goalId)
-            "/profiles/$id"
         }
     }
 
     post("/profiles/{id}/added-gaps") {
         val id = call.profileId()
         val form = call.receiveParameters()
-        call.formAction("/profiles/$id") {
+        call.pathChangeAction("/profiles/$id", service.graph) {
             service.addGap(id, form.skillId(), form.int("targetLevel", label = "Target level"))
-            "/profiles/$id"
         }
     }
 
     post("/profiles/{id}/removed-gaps/{skillId}") {
         val id = call.profileId()
-        call.formAction("/profiles/$id") {
+        call.pathChangeAction("/profiles/$id", service.graph) {
             service.removeGap(id, call.skillId())
-            "/profiles/$id"
         }
     }
 
     post("/profiles/{id}/gap-overrides/{skillId}/undo") {
         val id = call.profileId()
-        call.formAction("/profiles/$id") {
+        call.pathChangeAction("/profiles/$id", service.graph) {
             service.undoGapOverride(id, call.skillId())
-            "/profiles/$id"
         }
     }
 
@@ -222,15 +217,23 @@ private fun Parameters.skillId(): Int = this["skillId"]?.toIntOrNull() ?: invali
 
 private fun RoutingCall.error(): String? = request.queryParameters["error"]
 
-/** Runs a form action; on success redirects to the returned path, on a validation error back to [onError]. */
-private suspend fun RoutingCall.formAction(onError: String, action: suspend () -> String) {
+/** Runs a form action and redirects to its returned path, if any. Validation errors redirect back to [onError]. */
+private suspend fun RoutingCall.formAction(onError: String, action: suspend () -> String?) {
     val target = try {
         action()
     } catch (e: ValidationException) {
         "$onError?error=${e.message.orEmpty().encodeURLParameter()}"
     }
-    respondRedirect(target)
+    if (target != null) respondRedirect(target)
 }
+
+private suspend fun RoutingCall.pathChangeAction(onError: String, graph: SkillGraph, action: () -> PathChange) =
+    formAction(onError) {
+        val change = action()
+        if (change.path == null) return@formAction "/profiles/${change.profile.id}"
+        respondHtml { pathPage(graph, change.profile, change.path, error = null, diff = change.diff) }
+        null
+    }
 
 private fun HTML.profilePage(graph: SkillGraph, profile: Profile, analysis: GapAnalysis?, error: String?) = page(profile.name, error) {
     p { a("/") { +"← All profiles" } }
@@ -363,7 +366,13 @@ private fun FlowContent.undoButton(profileId: Long, skillId: Int) =
         button { +"Undo" }
     }
 
-private fun HTML.pathPage(graph: SkillGraph, profile: Profile, path: LearningPath?, error: String?) = page("Learning path", error) {
+private fun HTML.pathPage(
+    graph: SkillGraph,
+    profile: Profile,
+    path: LearningPath?,
+    error: String?,
+    diff: PathDiff? = null,
+) = page("Learning path", error) {
     p { a("/profiles/${profile.id}") { +"← ${profile.name}" } }
     h1 { +"Learning path" }
     if (path == null) {
@@ -371,26 +380,25 @@ private fun HTML.pathPage(graph: SkillGraph, profile: Profile, path: LearningPat
         return@page
     }
     p { +"For "; strong { +path.goal.name }; +" (${path.goal.kind.label}). Parent skills come first, then the smallest level gaps." }
+    if (diff != null) pathChangeSummary(graph, diff)
     if (path.steps.isEmpty()) {
         p { +"No steps: every required skill is at its target level." }
         return@page
     }
     if (path.goalReached) {
-        p("reached") { strong { +"Goal reached! " }; +"Every step is done: you have reached ${path.goal.name}." }
+        p("reached") { strong { +"Goal reached! " }; +"You have reached ${path.goal.name}." }
     }
     p { strong { +"Progress: " }; +"${path.progress.done} of ${path.progress.total} steps done" }
     val pendingEvidence = profile.evidence.filter { it.awaitingReview }.groupBy { it.skillId }
     ol("path") {
-        for (step in path.steps) {
+        for (step in path.steps.filter { it.state != StepState.DROPPED }) {
             val isNext = step == path.nextStep
             li(if (isNext) "next" else step.state.name.lowercase()) {
                 id = "step-${step.skillId}"
-                strong { +graph.label(step.skillId) }
-                +" ${LEVEL_NAMES[step.fromLevel]} → ${LEVEL_NAMES[step.targetLevel]}"
+                stepLabel(graph, step, profile.levelOf(step.skillId))
                 when {
                     isNext -> { +" "; span("badge") { +"Next step" } }
                     step.state == StepState.DONE -> { +" "; span("badge") { +"Done" } }
-                    step.state == StepState.DROPPED -> { +" "; span("badge dropped") { +"Dropped" } }
                 }
                 val stepUrl = "/profiles/${profile.id}/path/steps/${step.skillId}"
                 val pending = pendingEvidence[step.skillId].orEmpty()
@@ -413,6 +421,39 @@ private fun HTML.pathPage(graph: SkillGraph, profile: Profile, path: LearningPat
                 }
             }
         }
+    }
+    val dropped = path.steps.filter { it.state == StepState.DROPPED }
+    if (dropped.isNotEmpty()) {
+        h2 { +"Dropped steps" }
+        ul { for (step in dropped) li { stepLabel(graph, step) } }
+    }
+}
+
+private fun FlowContent.pathChangeSummary(graph: SkillGraph, diff: PathDiff) = section {
+    h2 { +"Path change summary" }
+    ul {
+        for ((label, steps) in listOf(
+            "Kept" to diff.kept,
+            "Added" to diff.added,
+            "Dropped" to diff.dropped,
+            "Re-added" to diff.reAdded,
+        )) {
+            li {
+                strong { +"$label " }
+                +if (steps.isEmpty()) "None" else steps.joinToString { graph.label(it.skillId) }
+            }
+        }
+    }
+    p { strong { +"Next step " }; +(diff.nextStep?.let { graph.label(it.skillId) } ?: "None") }
+}
+
+private fun FlowContent.stepLabel(graph: SkillGraph, step: Step, currentLevel: Int = step.fromLevel) {
+    strong { +graph.label(step.skillId) }
+    val start = if (step.state == StepState.OPEN) minOf(currentLevel, step.fromLevel) else step.fromLevel
+    if (start > step.targetLevel) {
+        +" · Started at ${LEVEL_NAMES[start]} · Target ${LEVEL_NAMES[step.targetLevel]}"
+    } else {
+        +" ${LEVEL_NAMES[start]} → ${LEVEL_NAMES[step.targetLevel]}"
     }
 }
 
@@ -601,8 +642,6 @@ private fun HTML.page(heading: String, error: String?, content: FlowContent.() -
                 .path li { padding: .4rem .5rem; margin-bottom: .25rem; border-radius: 4px; }
                 .path li.next { background: #e8f4ea; border: 1px solid #8cc79a; }
                 .path li.done { color: #555; }
-                .path li.dropped { color: #888; text-decoration: line-through; }
-                .badge.dropped { background: #888; }
                 .reached { background: #e8f4ea; border: 1px solid #8cc79a; padding: .5rem .75rem; border-radius: 4px; }
                 .badge { font-size: .8rem; background: #2e7d32; color: #fff; padding: .1rem .4rem; border-radius: 4px; }
                 .error { background: #fde8e8; border: 1px solid #f5a3a3; padding: .5rem .75rem; border-radius: 4px; }

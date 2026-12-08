@@ -89,7 +89,9 @@ Evidence and review outcomes are available under `evidence` on the profile. A pr
 
 A profile keeps at most one gap override per skill (`gapOverrides` on the profile). Overrides are kept when the goal changes, and a removed skill stays removed if a later goal requires it.
 
-Choosing a goal builds and stores the learning path: one step per gap, a parent skill before its child (also across a level of the graph that is not a gap), then the smaller level gap first, then by skill name.
+Choosing a goal builds and stores the learning path. Changing the goal or editing a gap override recalculates it. A parent skill comes before its child (also across a level of the graph that is not a gap), then the smaller level gap comes first, then skill name breaks ties. Steps that still apply keep their progress. Dropped steps remain visible in the learning path's history and are reactivated if needed again.
+
+Goal and gap override mutations return the updated profile with a `diff` field. It contains lists of `kept`, `added`, `dropped` and `reAdded` steps, plus `nextStep`. An override on a profile without a goal returns `diff: null`.
 
 A step is done exactly when the profile's level for its skill is at or above the target level, however the level was set (the path page, the profile page or the API); lowering the level opens it again. The next step is the first step that is neither done nor dropped, and the goal is reached when every step that is not dropped is done.
 
