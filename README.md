@@ -1,6 +1,38 @@
 # Go beyond your stack: learning paths
 
-A service that helps a developer grow into an unfamiliar stack. It keeps a **skill profile**, finds the **gaps** for a goal, builds a **learning path**, and checks **progress**, with an LLM to help along the way. The challenge brief is in [docs/BRIEF.md](docs/BRIEF.md), and the domain vocabulary is in [GLOSSARY.md](GLOSSARY.md).
+A learning-path coach for developers moving into an unfamiliar stack: it keeps a **skill profile**, finds the **gaps** for a goal, and turns them into an ordered **learning path**, with **progress** checked against evidence of real work. Claude interprets goals, re-ranks the path, writes study plans and assesses evidence, and every Claude feature falls back safely when a call fails.
+
+**Live demo:** https://beyond.majorek.dev · The challenge brief is in [docs/BRIEF.md](docs/BRIEF.md), and the domain vocabulary is in [GLOSSARY.md](GLOSSARY.md).
+
+## What it does
+
+Moving from a stack you know to one you don't is hard to plan. You don't know which skills you're missing, what order to learn them in, or when you've learned enough. Go beyond your stack turns that into a path you can follow and measure.
+
+1. **Skill profile.** A developer records total years of experience and their skills. Skills come from a skill graph of 100 skills with parent–child relationships, and each has a level from 0 (None) to 4 (Expert) plus years of use. The profile also stores the current goal.
+2. **Goals.** Pick one of six curated goals from the catalog, such as *Go for backend services* or *DevOps engineer*, each with required skills and target levels. Or describe a goal in your own words and Claude maps it onto the skill graph. It proposes skills and target levels, and nothing is saved until you review them, untick any and adjust levels.
+3. **Gap analysis.** The app compares the profile with the goal and shows the gaps (skills below target) and the skills already met. Gaps can be overridden: remove one that doesn't apply, or add any skill from the graph with a target level. Every override can be undone, and overrides survive a change of goal.
+4. **Learning path.** The gaps become an ordered path: parent skills before their children, then the smallest level gaps first, with a progress bar and the next step. Whenever the goal or an override changes, the path is recalculated and a summary lists which steps were kept, added, dropped and re-added. Dropped steps stay visible and come back with their progress if they're needed again.
+5. **Progress check.** A step is done exactly when the profile's level reaches its target, however the level was set. Lowering a level reopens the step. To progress, you submit a link or describe what you built. Claude proposes a level with a reason, and you accept it to update your profile or reject it.
+
+### Where Claude changes the experience
+
+Claude (Haiku, through the official Anthropic Java SDK) is used in five places:
+
+- **Goal interpretation:** turns a goal in free text into required skills and target levels.
+- **Path re-ranking:** reorders the open steps to suit the developer's background.
+- **Study plans:** for each step, what to review, one practice exercise, and how to check the result against the target level.
+- **Evidence assessment:** proposes a level from a description of real work, with its reasoning.
+- **Capstone assessment:** reviews one project against every skill in the goal's rubric, giving a separate proposal for each.
+
+When Claude fails, the app still works. Every call has a timeout and must return valid JSON in the expected shape, and answers are checked before use. When a call fails or an answer is rejected, the page says why and falls back: the nearest catalog goal, a template study plan, a level you record yourself, or the path's existing order. The app runs fully without an API key, and `FAKE_LLM_FAIL=1` shows every fallback on demand. The details are in [Claude](#claude) below.
+
+### Extensions
+
+- **Capstone project:** the Go goal ends with a job queue API and worker project, assessed against a six-skill rubric.
+- **Light and dark mode:** follows the system setting or a manual choice, with no flash on load, and a unit test checks WCAG AA contrast in both palettes.
+- **JSON API:** every operation in the pages is also available as JSON.
+- **Gap overrides with undo,** and a change summary whenever the path is recalculated.
+- **Live deployment** on AWS EC2 (Graviton, Caddy for HTTPS), with the Claude key read from Parameter Store at startup.
 
 ## Stack
 
