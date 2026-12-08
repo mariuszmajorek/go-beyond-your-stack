@@ -39,7 +39,7 @@ The first command should list the commits for that decision. The second should s
 | Interface (API, CLI, UI, other) | Server-rendered web UI over a JSON API |
 | Coding agent(s) and model(s) | Claude Code, Claude Opus 5.5 |
 | LLM used in the agent feature | Claude Haiku 5.5 (`claude-haiku-5-5`), configurable |
-| Extensions built, if any | Planned: step coach, path re-ranker (agent extras beyond the core) |
+| Extensions built, if any | Step coach. Path re-ranker planned. |
 
 ## Decisions
 
@@ -160,7 +160,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** all four, built in that order; if time runs out, cut from the end.
 - **Why:** the first two touch core capabilities; the last two are extras. Trade-off: risk of unfinished extras.
 - **Agent's role:** agent flagged the scope risk and proposed the cut order; I accepted.
-- **Commits:** de0557f (goal interpreter, the first touchpoint, #8); evidence assessor, step coach and re-ranker pending
+- **Commits:** de0557f (goal interpreter, #8). The step coach was implemented for #10 ahead of evidence assessment. Evidence assessment and path re-ranking are pending.
 - **Looking back:** to fill in at the end.
 
 ### D11. Tests on pure domain logic, a fake LLM, one Testcontainers smoke test; local run via compose + Gradle

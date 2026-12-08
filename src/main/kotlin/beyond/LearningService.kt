@@ -19,6 +19,7 @@ class LearningService(
     llm: GuardedLlm = GuardedLlm(FailingLlmAdvisor("Claude is not configured"), DEFAULT_LLM_TIMEOUT),
 ) {
     private val goalInterpreter = GoalInterpreter(llm, graph, catalog)
+    private val stepCoach = StepCoach(llm, graph)
 
     fun listProfiles(): List<Profile> = profiles.all()
 
@@ -132,6 +133,13 @@ class LearningService(
         val profile = built.withStepStates()
         if (profile.path != stored.path) profiles.save(profile)
         return learningPathOf(goal, profile.path)
+    }
+
+    /** Generates a study plan for one step on the profile's learning path. */
+    suspend fun coachStep(profileId: Long, skillId: Int): StepCoaching {
+        val step = learningPath(profileId)?.steps?.firstOrNull { it.skillId == skillId }
+            ?: throw NotFoundException("Skill $skillId is not a step on the learning path for profile $profileId")
+        return stepCoach.coach(step)
     }
 
     /**

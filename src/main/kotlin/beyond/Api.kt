@@ -74,6 +74,9 @@ fun Route.apiRoutes(service: LearningService) = route("/api") {
                 val id = call.profileId()
                 call.respond(service.learningPath(id) ?: throw NotFoundException("Profile $id has no goal yet"))
             }
+            get("/path/steps/{skillId}/coach") {
+                call.respond(service.coachStep(call.profileId(), call.skillId()))
+            }
             put("/path/steps/{skillId}/level") {
                 val request = call.receive<LevelRequest>()
                 call.respond(service.recordLevel(call.profileId(), call.skillId(), request.level))

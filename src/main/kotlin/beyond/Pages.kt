@@ -13,6 +13,7 @@ import kotlinx.html.FlowContent
 import kotlinx.html.FormMethod
 import kotlinx.html.HTML
 import kotlinx.html.InputType
+import kotlinx.html.PhrasingContent
 import kotlinx.html.a
 import kotlinx.html.body
 import kotlinx.html.button
@@ -169,6 +170,12 @@ fun Route.pageRoutes(service: LearningService) {
     get("/profiles/{id}/path") {
         val profile = service.getProfile(call.profileId())
         call.respondHtml { pathPage(service.graph, profile, service.learningPath(profile.id), call.error()) }
+    }
+
+    get("/profiles/{id}/path/steps/{skillId}/coach") {
+        val id = call.profileId()
+        val coaching = service.coachStep(id, call.skillId())
+        call.respondHtml { studyPlanPage(service.graph, id, coaching) }
     }
 
     post("/profiles/{id}/path/steps/{skillId}/level") {
@@ -359,12 +366,17 @@ private fun HTML.pathPage(graph: SkillGraph, profile: Profile, path: LearningPat
         for (step in path.steps) {
             val isNext = step == path.nextStep
             li(if (isNext) "next" else step.state.name.lowercase()) {
-                strong { +graph.label(step.skillId) }
-                +" ${LEVEL_NAMES[step.fromLevel]} → ${LEVEL_NAMES[step.targetLevel]}"
+                val skillLabel = graph.label(step.skillId)
+                span("step-label") { stepLabel(skillLabel, step) }
                 when {
                     isNext -> { +" "; span("badge") { +"Next step" } }
                     step.state == StepState.DONE -> { +" "; span("badge") { +"Done" } }
                     step.state == StepState.DROPPED -> { +" "; span("badge dropped") { +"Dropped" } }
+                }
+                +" · "
+                a("/profiles/${profile.id}/path/steps/${step.skillId}/coach") {
+                    attributes["aria-label"] = "Study plan for $skillLabel"
+                    +"Study plan"
                 }
                 if (step.state != StepState.DROPPED) {
                     form("/profiles/${profile.id}/path/steps/${step.skillId}/level", method = FormMethod.post) {
@@ -377,6 +389,24 @@ private fun HTML.pathPage(graph: SkillGraph, profile: Profile, path: LearningPat
             }
         }
     }
+}
+
+private fun HTML.studyPlanPage(graph: SkillGraph, profileId: Long, coaching: StepCoaching) = page("Study plan", error = null) {
+    p { a("/profiles/$profileId/path") { +"← Learning path" } }
+    h1 { +"Study plan" }
+    val step = coaching.step
+    p { stepLabel(graph.label(step.skillId), step) }
+    coaching.notice?.let { fallbackNotice(it) }
+    ol {
+        li { strong { +"Review " }; +coaching.plan.review }
+        li { strong { +"Practice " }; +coaching.plan.practice }
+        li { strong { +"Check " }; +coaching.plan.check }
+    }
+}
+
+private fun PhrasingContent.stepLabel(skillLabel: String, step: Step) {
+    strong { +skillLabel }
+    +" ${LEVEL_NAMES[step.fromLevel]} → ${LEVEL_NAMES[step.targetLevel]}"
 }
 
 private fun HTML.goalPickerPage(graph: SkillGraph, catalog: GoalCatalog, profile: Profile, error: String?) =
@@ -523,7 +553,7 @@ private fun HTML.page(heading: String, error: String?, content: FlowContent.() -
                 .path li { padding: .4rem .5rem; margin-bottom: .25rem; border-radius: 4px; }
                 .path li.next { background: #e8f4ea; border: 1px solid #8cc79a; }
                 .path li.done { color: #555; }
-                .path li.dropped { color: #888; text-decoration: line-through; }
+                .path li.dropped .step-label { color: #888; text-decoration: line-through; }
                 .badge.dropped { background: #888; }
                 .reached { background: #e8f4ea; border: 1px solid #8cc79a; padding: .5rem .75rem; border-radius: 4px; }
                 .badge { font-size: .8rem; background: #2e7d32; color: #fff; padding: .1rem .4rem; border-radius: 4px; }
