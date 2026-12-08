@@ -20,27 +20,37 @@ enum class ReRankSource {
 @Serializable
 data class PathReRanking(val source: ReRankSource, val path: LearningPath, val notice: String? = null)
 
-/** Reorders a learning path's open steps to suit the person's background with Claude, never putting a child before its parent (D6). */
+/** Re-ranks a learning path's open steps with Claude to suit the person's background, never putting a child before its parent (D6). */
 class PathReRanker(private val llm: GuardedLlm, private val graph: SkillGraph) {
     /**
-     * [steps] in a new order, or the reason the order is kept. Only open steps move: they take each other's places,
-     * and done and dropped steps stay where they are.
+     * The path's steps in a new order, or why Claude gave none. Done and dropped steps come first, in their earlier
+     * order, so every one of them that is a parent stays before its open children; the open steps follow in Claude's
+     * order.
      */
-    suspend fun reRank(profile: Profile, goal: Goal, steps: List<Step>): LlmResult<List<Step>> {
-        val open = steps.filter { it.state == StepState.OPEN }
-        return when (val result = llm.askJson(prompt(profile, goal, open), ProposedOrder.serializer()) { problemsWith(it.order, open) }) {
+    suspend fun reRank(profile: Profile, path: LearningPath): LlmResult<List<Step>> {
+        val open = path.openSteps
+        val settled = path.steps - open.toSet()
+        val result = llm.askJson(prompt(profile, path.goal, open), ProposedOrder.serializer()) { proposed ->
+            problemsWith(proposed.order, open).ifEmpty { problemsWith(settled + proposed.order.map { open.single(it) }) }
+        }
+        return when (result) {
             is LlmResult.Failed -> result
-            is LlmResult.Answer -> {
-                val reordered = result.value.order.map { id -> open.first { it.skillId == id } }.iterator()
-                LlmResult.Answer(steps.map { if (it.state == StepState.OPEN) reordered.next() else it })
-            }
+            is LlmResult.Answer -> LlmResult.Answer(settled + result.value.order.map { open.single(it) })
         }
     }
 
-    /**
-     * Problems that keep [order] from being the open steps' new order: it must be a permutation of their skill IDs,
-     * and every step must come after the steps for its ancestors in the skill graph.
-     */
+    private fun List<Step>.single(skillId: Int) = single { it.skillId == skillId }
+
+    /** A step that is not dropped before a parent skill's step that is not dropped, as in "Kubernetes (5) before its parent Docker (4)". */
+    private fun problemsWith(steps: List<Step>): List<String> {
+        val order = steps.filter { it.state != StepState.DROPPED }.map { it.skillId }
+        return order.withIndex().flatMap { (index, skillId) ->
+            graph.ancestorsOf(skillId).filter { order.indexOf(it) > index }
+                .map { "${nameOf(skillId)} ($skillId) before its parent ${nameOf(it)} ($it)" }
+        }
+    }
+
+    /** Problems that keep [order] from being a permutation of the open steps' skill IDs. */
     private fun problemsWith(order: List<Int>, open: List<Step>): List<String> = buildList {
         val openIds = open.map { it.skillId }
         val missing = openIds.filterNot { it in order }
@@ -49,12 +59,6 @@ class PathReRanker(private val llm: GuardedLlm, private val graph: SkillGraph) {
         if (extra.isNotEmpty()) add("steps not open on the path: ${extra.joinToString()}")
         val repeated = order.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
         if (repeated.isNotEmpty()) add("steps listed more than once: ${repeated.joinToString()}")
-        if (isNotEmpty()) return@buildList
-        for ((index, skillId) in order.withIndex()) {
-            for (ancestor in graph.ancestorsOf(skillId).filter { it in openIds && order.indexOf(it) > index }) {
-                add("${nameOf(skillId)} ($skillId) before its parent ${nameOf(ancestor)} ($ancestor)")
-            }
-        }
     }
 
     private fun prompt(profile: Profile, goal: Goal, open: List<Step>): LlmPrompt {

@@ -80,13 +80,13 @@ Every operation the pages offer is also available as JSON. Errors come back as `
 | `DELETE /api/profiles/{id}/gap-overrides/{skillId}` | | Undoes the skill's override, back to the goal's default |
 | `GET /api/profiles/{id}/path` | | The learning path for the profile's goal: ordered `steps` (skill, from level, target level, state), the `nextStep`, `progress` (`done` out of `total` steps that are not dropped) and `goalReached` |
 | `PUT /api/profiles/{id}/path/steps/{skillId}/level` | `{"level": 3}` | Records a new level for a step's skill (years are kept) and returns the updated learning path |
-| `POST /api/profiles/{id}/path/re-rank` | | Asks Claude to reorder the open steps to suit the profile: `source` is `llm` with the stored new `path`, or `fallback` with the path in its earlier order and a `notice` saying why. 400 with fewer than two open steps |
+| `POST /api/profiles/{id}/path/re-rank` | | Asks Claude to re-rank the open steps to suit the profile: `source` is `llm` with the stored new `path`, or `fallback` with the path in its earlier order and a `notice` saying why. 400 with fewer than two open steps |
 
 A profile keeps at most one gap override per skill (`gapOverrides` on the profile). Overrides are kept when the goal changes, and a removed skill stays removed if a later goal requires it.
 
 Choosing a goal builds and stores the learning path: one step per gap, a parent skill before its child (also across a level of the graph that is not a gap), then the smaller level gap first, then by skill name.
 
-A developer can ask Claude to re-rank the path for their background (skills, levels, years and total years). Only the open steps move, into each other's places; done and dropped steps keep theirs. Claude's order is applied only if it lists every open step exactly once and nothing else, and keeps every parent skill before its child; otherwise, or if the call fails, the path keeps its order and a notice says why. The new order is stored until the path is next built (choosing a goal).
+A developer can ask Claude to re-rank the path for their background (skills, levels, years and total years). Done and dropped steps come first, in their earlier order, then the open steps in Claude's order. Claude's order is applied only if it lists every open step exactly once and nothing else, and keeps every parent skill before its child, done parents included; otherwise, or if the call fails, the path keeps its order and a notice says why. The new order is stored until the path is next built (choosing a goal).
 
 A step is done exactly when the profile's level for its skill is at or above the target level, however the level was set (the path page, the profile page or the API); lowering the level opens it again. The next step is the first step that is neither done nor dropped, and the goal is reached when every step that is not dropped is done.
 

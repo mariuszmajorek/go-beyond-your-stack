@@ -149,16 +149,16 @@ class LearningService(
     }
 
     /**
-     * Asks Claude to reorder the open steps of the profile's learning path to suit the person's background, and stores
+     * Asks Claude to re-rank the open steps of the profile's learning path to suit the person's background, and stores
      * the new order. If Claude fails or proposes an invalid order, the path keeps its order and the notice says why.
      */
     suspend fun reRankPath(profileId: Long): PathReRanking {
         val path = learningPath(profileId) ?: throw ValidationException("Choose a goal before re-ranking the learning path")
-        if (path.steps.count { it.state == StepState.OPEN } < 2) {
+        if (path.openSteps.size < 2) {
             throw ValidationException("Re-ranking needs at least two open steps on the learning path")
         }
-        val result = pathReRanker.reRank(getProfile(profileId), path.goal, path.steps)
-        // The call takes seconds: read again, so a level recorded meanwhile is neither lost nor reordered blindly.
+        val result = pathReRanker.reRank(getProfile(profileId), path)
+        // The call takes seconds: read again, so a level recorded meanwhile is neither lost nor re-ranked blindly.
         val current = learningPath(profileId)
         return when (result) {
             is LlmResult.Failed -> path.keptWith(result.failure.reason.replaceFirstChar { it.uppercase() })

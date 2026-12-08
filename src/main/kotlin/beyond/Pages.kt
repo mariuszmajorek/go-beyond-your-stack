@@ -373,9 +373,9 @@ private fun HTML.pathPage(graph: SkillGraph, profile: Profile, path: LearningPat
         p("reached") { strong { +"Goal reached! " }; +"Every step is done: you have reached ${path.goal.name}." }
     }
     p { strong { +"Progress: " }; +"${path.progress.done} of ${path.progress.total} steps done" }
-    if (path.steps.count { it.state == StepState.OPEN } >= 2) {
+    if (path.openSteps.size >= 2) {
         form("/profiles/${profile.id}/path/re-rank", method = FormMethod.post) {
-            +"Claude can reorder the open steps to suit your skills and experience. "
+            +"Claude can re-rank the open steps to suit your skills and experience. "
             button { +"Re-rank for me" }
         }
     }

@@ -19,7 +19,10 @@ data class Step(val skillId: Int, val fromLevel: Int, val targetLevel: Int, val 
  * reached: every step that is not dropped is done. Build one with [learningPathOf].
  */
 @Serializable
-data class LearningPath(val goal: Goal, val steps: List<Step>, val nextStep: Step?, val progress: Progress, val goalReached: Boolean)
+data class LearningPath(val goal: Goal, val steps: List<Step>, val nextStep: Step?, val progress: Progress, val goalReached: Boolean) {
+    /** The steps that are neither done nor dropped, in order. */
+    val openSteps: List<Step> get() = steps.filter { it.state == StepState.OPEN }
+}
 
 /** Done steps out of all steps that are not dropped. */
 @Serializable

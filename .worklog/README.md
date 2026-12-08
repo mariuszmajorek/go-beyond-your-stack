@@ -112,7 +112,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** one step per gap skill; parent skills before their children (SQL before PostgreSQL), then smaller level gaps first. The LLM re-ranker may reorder but never breaks parent-first.
 - **Why:** the only structure the graph offers is the hierarchy; quick wins give early progress. Trade-off: no real prerequisites across trees.
 - **Agent's role:** agent proposed; I accepted.
-- **Commits:** 2c594b3 (learning path with next step, #5), plus its review fixes
+- **Commits:** 2c594b3 (learning path with next step, #5), bc4242c (path re-ranker keeps parent-first, #11), plus their review fixes
 - **Looking back:** to fill in at the end.
 
 ### D7. A step is done when the profile level reaches the target; evidence raises it
@@ -160,7 +160,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** all four, built in that order; if time runs out, cut from the end.
 - **Why:** the first two touch core capabilities; the last two are extras. Trade-off: risk of unfinished extras.
 - **Agent's role:** agent flagged the scope risk and proposed the cut order; I accepted.
-- **Commits:** de0557f (goal interpreter, the first touchpoint, #8); evidence assessor, step coach and re-ranker pending
+- **Commits:** de0557f (goal interpreter, the first touchpoint, #8); bc4242c (path re-ranker, #11), plus its review fixes; evidence assessor and step coach pending
 - **Looking back:** to fill in at the end.
 
 ### D11. Tests on pure domain logic, a fake LLM, one Testcontainers smoke test; local run via compose + Gradle

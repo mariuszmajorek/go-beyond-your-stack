@@ -46,7 +46,7 @@ class PathReRankerTest {
     private fun storedOrder() = service.learningPath(profile.id)!!.steps.map { it.skillId }
 
     @Test
-    fun `a valid order from Claude reorders the learning path and is stored`() {
+    fun `a valid order from Claude re-ranks the learning path and is stored`() {
         val reRanking = reRank("""{"order": [4, 5, 6, 7]}""")
 
         reRanking.source shouldBe ReRankSource.LLM
@@ -69,7 +69,7 @@ class PathReRankerTest {
         val reRanking = reRank("""{"order": $order}""")
 
         reRanking.source shouldBe ReRankSource.FALLBACK
-        reRanking.notice!! shouldContain problem
+        reRanking.notice shouldContain problem
         reRanking.notice!! shouldContain "keeps its order"
         reRanking.path.steps.map { it.skillId } shouldContainExactly defaultOrder
         storedOrder() shouldContainExactly defaultOrder
@@ -97,15 +97,25 @@ class PathReRankerTest {
     }
 
     @Test
-    fun `only open steps are re-ranked, and done steps keep their place`() {
+    fun `only open steps are re-ranked, after the done steps`() {
         service.recordLevel(profile.id, skillId = 6, level = 2) // Ansible, second, is done
 
         val reRanking = reRank("""{"order": [4, 5, 7]}""")
 
         reRanking.source shouldBe ReRankSource.LLM
-        reRanking.path.steps.map { it.skillId } shouldContainExactly listOf(4, 6, 5, 7)
-        reRanking.path.steps[1].state shouldBe StepState.DONE
-        storedOrder() shouldContainExactly listOf(4, 6, 5, 7)
+        reRanking.path.steps.map { it.skillId } shouldContainExactly listOf(6, 4, 5, 7)
+        reRanking.path.steps.first().state shouldBe StepState.DONE
+        storedOrder() shouldContainExactly listOf(6, 4, 5, 7)
+    }
+
+    @Test
+    fun `an open child never lands before its done parent`() {
+        service.recordLevel(profile.id, skillId = 4, level = 3) // Docker, third, is done; Kubernetes is its child
+
+        val reRanking = reRank("""{"order": [5, 6, 7]}""")
+
+        reRanking.source shouldBe ReRankSource.LLM
+        reRanking.path.steps.map { it.skillId } shouldContainExactly listOf(4, 5, 6, 7)
     }
 
     @Test
