@@ -28,7 +28,7 @@ internal class StepCoach(private val llm: GuardedLlm, private val graph: SkillGr
                 Levels are 0 (None), 1 (Beginner), 2 (Intermediate), 3 (Advanced), 4 (Expert).
                 Suggest what to review, one concrete practice exercise, and how to check the result against the target level.
                 Return only a JSON object with three plain-text strings: "review", "practice", and "check".
-                Each string must be one short instruction of at most $MAX_INSTRUCTION_LENGTH characters.
+                Use one concise instruction per field. Aim for 240 characters or fewer and never exceed $MAX_INSTRUCTION_LENGTH characters in any field.
             """.trimIndent(),
             user = """
                 Skill: ${skill.name}
@@ -65,6 +65,6 @@ internal class StepCoach(private val llm: GuardedLlm, private val graph: SkillGr
     }
 
     private companion object {
-        const val MAX_INSTRUCTION_LENGTH = 240
+        const val MAX_INSTRUCTION_LENGTH = 480
     }
 }

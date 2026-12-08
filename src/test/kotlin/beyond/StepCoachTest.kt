@@ -65,12 +65,27 @@ class StepCoachTest {
     @Test
     fun `blank and overly long instructions give a template and a notice`() {
         val coaching = coach {
-            """{"review":"   ","practice":"${"x".repeat(241)}","check":"Redo the task"}"""
+            """{"review":"   ","practice":"${"x".repeat(481)}","check":"Redo the task"}"""
         }
 
         coaching.source shouldBe CoachingSource.FALLBACK
         coaching.notice!! shouldContain "review"
         coaching.notice shouldContain "practice"
+    }
+
+    @Test
+    fun `a review above the writing target keeps the Claude study plan`() {
+        val review = "Review Python iterators and Pandas grouping. " +
+            "Compare how group keys, missing values, and index alignment affect aggregation. " +
+            "Use a small dataset to predict the result of each operation, then compare your prediction with Pandas output. " +
+            "Explain any differences using the documented defaults."
+        val coaching = coach {
+            """{"review":"$review","practice":"Group and aggregate a dataset.","check":"Compare the output with hand calculations."}"""
+        }
+
+        coaching.source shouldBe CoachingSource.LLM
+        coaching.notice shouldBe null
+        coaching.plan.review shouldBe review
     }
 
     @Test
