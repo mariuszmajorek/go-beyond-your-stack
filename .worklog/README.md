@@ -112,7 +112,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** one step per gap skill; parent skills before their children (SQL before PostgreSQL), then smaller level gaps first. The LLM re-ranker may reorder but never breaks parent-first.
 - **Why:** the only structure the graph offers is the hierarchy; quick wins give early progress. Trade-off: no real prerequisites across trees.
 - **Agent's role:** agent proposed; I accepted.
-- **Commits:** learning path with next step (#5)
+- **Commits:** 2c594b3 (learning path with next step, #5), plus its review fixes
 - **Looking back:** to fill in at the end.
 
 ### D7. A step is done when the profile level reaches the target; evidence raises it

@@ -53,16 +53,25 @@ class LearningService(private val profiles: ProfileRepository, val graph: SkillG
     /** The profile's gaps and met skills for its goal, or null while it has no goal. */
     fun gapAnalysis(profileId: Long): GapAnalysis? {
         val profile = getProfile(profileId)
-        val goal = profile.goalId?.let { catalog[it] } ?: return null
+        val goal = goalOf(profile) ?: return null
         return analyzeGaps(profile, goal)
     }
 
-    /** The profile's stored learning path with its next step, or null while it has no goal. */
+    /**
+     * The profile's stored learning path with its next step, or null while it has no goal. A goal chosen before
+     * paths were stored has no steps yet: its path is built and stored on first read.
+     */
     fun learningPath(profileId: Long): LearningPath? {
-        val profile = getProfile(profileId)
-        val goal = profile.goalId?.let { catalog[it] } ?: return null
+        var profile = getProfile(profileId)
+        val goal = goalOf(profile) ?: return null
+        if (profile.path.isEmpty()) {
+            val path = buildPath(analyzeGaps(profile, goal).gaps, graph)
+            if (path.isNotEmpty()) profile = profile.copy(path = path).also(profiles::save)
+        }
         return LearningPath(goal, profile.path, profile.path.nextStep())
     }
+
+    private fun goalOf(profile: Profile): Goal? = profile.goalId?.let { catalog[it] }
 
     private fun requireInGraph(skillId: Int) {
         if (skillId !in graph) throw ValidationException("Skill $skillId is not in the skill graph")

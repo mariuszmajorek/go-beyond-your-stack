@@ -1,5 +1,6 @@
 package beyond
 
+import org.jetbrains.exposed.v1.core.Column
 import org.jetbrains.exposed.v1.core.ReferenceOption
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
@@ -7,6 +8,7 @@ import org.jetbrains.exposed.v1.core.Table
 import org.jetbrains.exposed.v1.core.dao.id.LongIdTable
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.Query
 import org.jetbrains.exposed.v1.jdbc.batchInsert
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insertAndGetId
@@ -42,9 +44,9 @@ private object PathSteps : Table("path_steps") {
 /** Postgres adapter for the ProfileRepository port. The schema is owned by Flyway migrations. */
 class PostgresProfileRepository(private val db: Database) : ProfileRepository {
     override fun all(): List<Profile> = transaction(db) {
-        val skillsByProfile = ProfileSkills.selectAll().orderBy(ProfileSkills.position to SortOrder.ASC)
+        val skillsByProfile = ProfileSkills.selectAll().byPosition(ProfileSkills.position)
             .groupBy({ it[ProfileSkills.profileId].value }, ::toSkill)
-        val stepsByProfile = PathSteps.selectAll().orderBy(PathSteps.position to SortOrder.ASC)
+        val stepsByProfile = PathSteps.selectAll().byPosition(PathSteps.position)
             .groupBy({ it[PathSteps.profileId].value }, ::toStep)
         Profiles.selectAll().orderBy(Profiles.id to SortOrder.ASC).map { row ->
             val id = row[Profiles.id].value
@@ -56,9 +58,9 @@ class PostgresProfileRepository(private val db: Database) : ProfileRepository {
         val row = Profiles.selectAll().where { Profiles.id eq id }.singleOrNull() ?: return@transaction null
         row.toProfile(
             skills = ProfileSkills.selectAll().where { ProfileSkills.profileId eq id }
-                .orderBy(ProfileSkills.position to SortOrder.ASC).map(::toSkill),
+                .byPosition(ProfileSkills.position).map(::toSkill),
             path = PathSteps.selectAll().where { PathSteps.profileId eq id }
-                .orderBy(PathSteps.position to SortOrder.ASC).map(::toStep),
+                .byPosition(PathSteps.position).map(::toStep),
         )
     }
 
@@ -93,6 +95,8 @@ class PostgresProfileRepository(private val db: Database) : ProfileRepository {
             }
         }
     }
+
+    private fun Query.byPosition(position: Column<Int>) = orderBy(position to SortOrder.ASC)
 
     private fun ResultRow.toProfile(skills: List<ProfileSkill>, path: List<Step>) =
         Profile(this[Profiles.id].value, this[Profiles.name], this[Profiles.totalYears], skills, this[Profiles.goalId], path)

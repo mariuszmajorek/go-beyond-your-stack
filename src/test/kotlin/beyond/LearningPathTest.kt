@@ -85,4 +85,15 @@ class LearningPathTest {
 
         service.pathFor().map { it.skillId } shouldContainExactly listOf(6, 4, 5)
     }
+
+    @Test
+    fun `a goal chosen before paths were stored gets its path built on first read`() {
+        val repository = InMemoryProfileRepository()
+        val goal = Goal(id = "goal", name = "The goal", kind = GoalKind.ROLE, requirements = listOf(Requirement(4, targetLevel = 2)))
+        val service = LearningService(repository, graph, GoalCatalog(listOf(goal), graph))
+        val profile = repository.create("Dev").copy(goalId = "goal").also(repository::save) // as migrated: goal, no steps
+
+        service.learningPath(profile.id)!!.nextStep shouldBe Step(skillId = 4, fromLevel = 0, targetLevel = 2)
+        service.getProfile(profile.id).path shouldContainExactly listOf(Step(skillId = 4, fromLevel = 0, targetLevel = 2))
+    }
 }
