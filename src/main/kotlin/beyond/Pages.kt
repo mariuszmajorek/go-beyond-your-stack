@@ -21,6 +21,7 @@ import kotlinx.html.h1
 import kotlinx.html.h2
 import kotlinx.html.h3
 import kotlinx.html.head
+import kotlinx.html.id
 import kotlinx.html.input
 import kotlinx.html.label
 import kotlinx.html.li
@@ -37,6 +38,7 @@ import kotlinx.html.strong
 import kotlinx.html.style
 import kotlinx.html.table
 import kotlinx.html.td
+import kotlinx.html.textArea
 import kotlinx.html.th
 import kotlinx.html.thead
 import kotlinx.html.title
@@ -180,6 +182,28 @@ fun Route.pageRoutes(service: LearningService) {
         }
     }
 
+    post("/profiles/{id}/path/steps/{skillId}/evidence") {
+        val id = call.profileId()
+        val form = call.receiveParameters()
+        call.formAction("/profiles/$id/path") {
+            val skillId = call.skillId()
+            service.submitEvidence(id, skillId, form["text"].orEmpty())
+            "/profiles/$id/path#step-$skillId"
+        }
+    }
+
+    post("/profiles/{id}/path/steps/{skillId}/evidence/{evidenceId}/confirm") {
+        val id = call.profileId()
+        val form = call.receiveParameters()
+        call.formAction("/profiles/$id/path") {
+            val skillId = call.skillId()
+            val accepted = form["accepted"]?.let { it.toBooleanStrictOrNull() ?: invalid("Choose Accept or Reject") }
+            val level = form["selfReportedLevel"]?.let { form.int("selfReportedLevel", label = "Level") }
+            service.confirmEvidence(id, skillId, call.evidenceId(), accepted, level)
+            "/profiles/$id/path#step-$skillId"
+        }
+    }
+
     post("/profiles/{id}/skills/{skillId}/delete") {
         val id = call.profileId()
         call.formAction("/profiles/$id") {
@@ -199,7 +223,7 @@ private fun Parameters.skillId(): Int = this["skillId"]?.toIntOrNull() ?: invali
 private fun RoutingCall.error(): String? = request.queryParameters["error"]
 
 /** Runs a form action; on success redirects to the returned path, on a validation error back to [onError]. */
-private suspend fun RoutingCall.formAction(onError: String, action: () -> String) {
+private suspend fun RoutingCall.formAction(onError: String, action: suspend () -> String) {
     val target = try {
         action()
     } catch (e: ValidationException) {
@@ -355,10 +379,12 @@ private fun HTML.pathPage(graph: SkillGraph, profile: Profile, path: LearningPat
         p("reached") { strong { +"Goal reached! " }; +"Every step is done: you have reached ${path.goal.name}." }
     }
     p { strong { +"Progress: " }; +"${path.progress.done} of ${path.progress.total} steps done" }
+    val pendingEvidence = profile.evidence.filter { it.awaitingReview }.groupBy { it.skillId }
     ol("path") {
         for (step in path.steps) {
             val isNext = step == path.nextStep
             li(if (isNext) "next" else step.state.name.lowercase()) {
+                id = "step-${step.skillId}"
                 strong { +graph.label(step.skillId) }
                 +" ${LEVEL_NAMES[step.fromLevel]} → ${LEVEL_NAMES[step.targetLevel]}"
                 when {
@@ -366,14 +392,64 @@ private fun HTML.pathPage(graph: SkillGraph, profile: Profile, path: LearningPat
                     step.state == StepState.DONE -> { +" "; span("badge") { +"Done" } }
                     step.state == StepState.DROPPED -> { +" "; span("badge dropped") { +"Dropped" } }
                 }
-                if (step.state != StepState.DROPPED) {
-                    form("/profiles/${profile.id}/path/steps/${step.skillId}/level", method = FormMethod.post) {
-                        label { +"Your level " }
-                        levelSelect(profile.levelOf(step.skillId))
-                        +" "
+                val stepUrl = "/profiles/${profile.id}/path/steps/${step.skillId}"
+                val pending = pendingEvidence[step.skillId].orEmpty()
+                if (step.state == StepState.OPEN) {
+                    evidenceForm(stepUrl)
+                }
+                for (evidence in pending) {
+                    if (step.state == StepState.OPEN || (step.state == StepState.DONE && evidence.proposedLevel != null)) {
+                        evidenceReview(stepUrl, evidence, profile.levelOf(step.skillId), step.state == StepState.OPEN)
+                    }
+                }
+                if (step.state == StepState.DONE || (step.state == StepState.OPEN && pending.none { it.notice != null })) {
+                    form("$stepUrl/level", method = FormMethod.post) {
+                        label {
+                            +"Your level "
+                            levelSelect(profile.levelOf(step.skillId))
+                        }
                         button { +"Record level" }
                     }
                 }
+            }
+        }
+    }
+}
+
+private fun FlowContent.evidenceForm(stepUrl: String) {
+    form("$stepUrl/evidence", method = FormMethod.post) {
+        label {
+            +"Link or description of what you built"
+            textArea(rows = "2", cols = "50") {
+                name = "text"
+                required = true
+                maxLength = MAX_EVIDENCE_LENGTH.toString()
+                placeholder = "Describe what the link shows so Claude can assess it."
+            }
+        }
+        button { +"Submit evidence" }
+    }
+}
+
+private fun FlowContent.evidenceReview(stepUrl: String, evidence: Evidence, currentLevel: Int, canAccept: Boolean) {
+    section("evidence-review") {
+        p { +evidence.text }
+        val level = evidence.proposedLevel
+        val action = "$stepUrl/evidence/${evidence.id}/confirm"
+        if (level != null) {
+            p { strong { +"Claude proposes ${LEVEL_NAMES[level]}" }; +". ${evidence.reason.orEmpty()}" }
+            form(action, method = FormMethod.post) {
+                if (canAccept) button { name = "accepted"; value = "true"; +"Accept" }
+                button { name = "accepted"; value = "false"; +"Reject" }
+            }
+        } else {
+            p("notice") { +evidence.notice.orEmpty() }
+            form(action, method = FormMethod.post) {
+                label {
+                    +"Your level "
+                    levelSelect(currentLevel, name = "selfReportedLevel")
+                }
+                button { +"Record your level" }
             }
         }
     }
@@ -517,6 +593,8 @@ private fun HTML.page(heading: String, error: String?, content: FlowContent.() -
                 th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #ddd; }
                 input[type=number] { width: 5rem; }
                 form { margin: .25rem 0; }
+                textarea { display: block; max-width: 100%; }
+                .evidence-review { border-left: 2px solid #ccc; padding-left: .75rem; overflow-wrap: anywhere; }
                 .goal { border: 1px solid #ddd; border-radius: 4px; padding: 0 1rem; margin-bottom: 1rem; }
                 .kind { font-size: .8rem; font-weight: normal; background: #eef; padding: .1rem .4rem; border-radius: 4px; }
                 .notice { background: #fff6dd; border: 1px solid #e8c766; padding: .5rem .75rem; border-radius: 4px; }

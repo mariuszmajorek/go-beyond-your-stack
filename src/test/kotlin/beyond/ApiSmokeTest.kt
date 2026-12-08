@@ -4,6 +4,7 @@ import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldContain
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -12,6 +13,7 @@ import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
@@ -32,9 +34,9 @@ class ApiSmokeTest {
     @AfterAll
     fun stop() = postgres.stop()
 
-    private fun ApplicationTestBuilder.app(): HttpClient {
+    private fun ApplicationTestBuilder.app(advisor: LlmAdvisor = FailingLlmAdvisor("Claude is not configured")): HttpClient {
         val service = SkillGraph.load().let { graph ->
-            LearningService(PostgresProfileRepository(Db.connect(config)), graph, GoalCatalog.load(graph))
+            LearningService(PostgresProfileRepository(Db.connect(config)), graph, GoalCatalog.load(graph), GuardedLlm(advisor, DEFAULT_LLM_TIMEOUT))
         }
         application { module(service) }
         return createClient { install(ContentNegotiation) { json() } }
@@ -44,6 +46,7 @@ class ApiSmokeTest {
     fun `profile and goal operations go through the JSON API and survive a restart`() {
         var id = 0L
         var ownWordsId = 0L
+        lateinit var fallback: Evidence
         testApplication {
             val client = app()
 
@@ -120,10 +123,19 @@ class ApiSmokeTest {
                 contentType(ContentType.Application.Json)
                 setBody(FreeTextGoalRequest("Ghost", listOf(Requirement(999_999, 3))))
             }.status shouldBe HttpStatusCode.BadRequest
+
+            val evidence = client.post("/api/profiles/$ownWordsId/path/steps/52/evidence") {
+                contentType(ContentType.Application.Json)
+                setBody(EvidenceRequest("I built a small Go service."))
+            }
+            evidence.status shouldBe HttpStatusCode.Created
+            fallback = evidence.body<Evidence>()
+            fallback.proposedLevel shouldBe null
+            fallback.notice shouldNotBe null
         }
 
         testApplication {
-            val client = app()
+            val client = app { """{"level":3,"reason":"Diagnosed production failures and added tracing."}""" }
 
             val profile = client.get("/api/profiles/$id").body<Profile>()
             profile.name shouldBe "Smoke dev"
@@ -171,6 +183,44 @@ class ApiSmokeTest {
             ownWords.freeTextGoal shouldBe freeTextGoal("Go microservices", listOf(Requirement(52, 3), Requirement(92, 2)))
             client.get("/api/profiles/$ownWordsId/gaps").body<GapAnalysis>().gaps.map { it.skillId } shouldContainExactly listOf(52)
             client.get("/api/profiles/$ownWordsId/path").body<LearningPath>().nextStep shouldBe Step(skillId = 52, fromLevel = 0, targetLevel = 3)
+
+            ownWords.evidence shouldBe listOf(fallback)
+            val evidencePath = "/api/profiles/$ownWordsId/path/steps/52/evidence"
+            val pathPage = "/profiles/$ownWordsId/path"
+            val fallbackPage = client.get(pathPage).bodyAsText()
+            fallbackPage shouldContain "Submit evidence"
+            fallbackPage shouldContain "Claude could not assess the evidence"
+            fallbackPage shouldContain "Record your level"
+            val selfReported = client.post("$evidencePath/${fallback.id}/confirm") {
+                contentType(ContentType.Application.Json)
+                setBody(ConfirmEvidenceRequest(selfReportedLevel = 1))
+            }.body<Evidence>()
+            selfReported.selfReportedLevel shouldBe 1
+
+            val proposal = client.post(evidencePath) {
+                contentType(ContentType.Application.Json)
+                setBody(EvidenceRequest("I traced failures in a production Go service."))
+            }.body<Evidence>()
+            val anotherProposal = client.post(evidencePath) {
+                contentType(ContentType.Application.Json)
+                setBody(EvidenceRequest("I added OpenTelemetry spans to the service."))
+            }.body<Evidence>()
+            val reviewPage = client.get(pathPage).bodyAsText()
+            reviewPage shouldContain "Claude proposes 3"
+            reviewPage shouldContain "Diagnosed production failures and added tracing."
+            val accepted = client.post("$evidencePath/${proposal.id}/confirm") {
+                contentType(ContentType.Application.Json)
+                setBody(ConfirmEvidenceRequest(accepted = true))
+            }.body<Evidence>()
+            accepted.accepted shouldBe true
+            client.get(pathPage).bodyAsText() shouldContain "${anotherProposal.id}/confirm"
+            val rejected = client.post("$evidencePath/${anotherProposal.id}/confirm") {
+                contentType(ContentType.Application.Json)
+                setBody(ConfirmEvidenceRequest(accepted = false))
+            }.body<Evidence>()
+            rejected.accepted shouldBe false
+            client.get("/api/profiles/$ownWordsId").body<Profile>().evidence shouldBe listOf(selfReported, accepted, rejected)
+            client.get("/api/profiles/$ownWordsId/path").body<LearningPath>().goalReached shouldBe true
         }
     }
 }

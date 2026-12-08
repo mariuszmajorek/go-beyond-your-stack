@@ -42,7 +42,9 @@ Settings come from the environment. The defaults match `compose.yaml`, so nothin
 
 The app runs fully without an API key. With `ANTHROPIC_API_KEY` set, Claude (through the official Anthropic Java SDK) maps a goal written in your own words onto skills from the skill graph, which you review before applying. The key is read from the environment only; it is never stored or logged.
 
-Every call has a timeout, and Claude's answer must be JSON in a fixed shape that names only skills from the skill graph with target levels 1–4. If the call times out, fails, returns anything else, or there is no key, the page shows a notice with the reason and uses the nearest catalog goal instead.
+Every call has a timeout and validates Claude's JSON answer. When goal interpretation fails, the page shows the nearest catalog goal and explains why.
+
+On an open learning path step, you can submit a link or describe what you built. Claude proposes a level from 0 to 4 with a short reason. Include a description if the evidence depends on details from a link, since Claude receives the text you submit. Accept the proposal to update your profile, or reject it to keep your current level. When assessment fails, the page explains why and lets you record your own level.
 
 ## Tests
 
@@ -80,6 +82,10 @@ Every operation the pages offer is also available as JSON. Errors come back as `
 | `DELETE /api/profiles/{id}/gap-overrides/{skillId}` | | Undoes the skill's override, back to the goal's default |
 | `GET /api/profiles/{id}/path` | | The learning path for the profile's goal: ordered `steps` (skill, from level, target level, state), the `nextStep`, `progress` (`done` out of `total` steps that are not dropped) and `goalReached` |
 | `PUT /api/profiles/{id}/path/steps/{skillId}/level` | `{"level": 3}` | Records a new level for a step's skill (years are kept) and returns the updated learning path |
+| `POST /api/profiles/{id}/path/steps/{skillId}/evidence` | `{"text": "..."}` | Stores evidence for an open step and returns the record (201) with an `id`, a proposal and reason, or a fallback notice |
+| `POST /api/profiles/{id}/path/steps/{skillId}/evidence/{evidenceId}/confirm` | `{"accepted": true}`, `{"accepted": false}` or `{"selfReportedLevel": 3}` | Reviews the proposal or records a level after a fallback, and returns the updated evidence |
+
+Evidence and review outcomes are available under `evidence` on the profile. A proposal's `accepted` flag is set after review. The fallback outcome is stored as `selfReportedLevel`.
 
 A profile keeps at most one gap override per skill (`gapOverrides` on the profile). Overrides are kept when the goal changes, and a removed skill stays removed if a later goal requires it.
 

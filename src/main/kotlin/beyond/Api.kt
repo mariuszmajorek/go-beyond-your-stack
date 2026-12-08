@@ -19,6 +19,8 @@ import kotlinx.serialization.Serializable
 @Serializable data class FreeTextGoalRequest(val name: String, val requirements: List<Requirement>)
 @Serializable data class AddedGapRequest(val targetLevel: Int)
 @Serializable data class LevelRequest(val level: Int)
+@Serializable data class EvidenceRequest(val text: String)
+@Serializable data class ConfirmEvidenceRequest(val accepted: Boolean? = null, val selfReportedLevel: Int? = null)
 
 /** JSON API: the same profile operations as the HTML pages. */
 fun Route.apiRoutes(service: LearningService) = route("/api") {
@@ -77,6 +79,18 @@ fun Route.apiRoutes(service: LearningService) = route("/api") {
             put("/path/steps/{skillId}/level") {
                 val request = call.receive<LevelRequest>()
                 call.respond(service.recordLevel(call.profileId(), call.skillId(), request.level))
+            }
+            route("/path/steps/{skillId}/evidence") {
+                post {
+                    val request = call.receive<EvidenceRequest>()
+                    call.respond(HttpStatusCode.Created, service.submitEvidence(call.profileId(), call.skillId(), request.text))
+                }
+                post("/{evidenceId}/confirm") {
+                    val request = call.receive<ConfirmEvidenceRequest>()
+                    call.respond(service.confirmEvidence(
+                        call.profileId(), call.skillId(), call.evidenceId(), request.accepted, request.selfReportedLevel,
+                    ))
+                }
             }
         }
     }

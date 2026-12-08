@@ -44,3 +44,6 @@ internal fun RoutingCall.profileId(): Long =
 
 internal fun RoutingCall.skillId(): Int =
     parameters["skillId"]?.toIntOrNull() ?: throw ValidationException("Skill id must be a number, got ${parameters["skillId"]}")
+
+internal fun RoutingCall.evidenceId(): String =
+    parameters["evidenceId"] ?: throw NotFoundException("Evidence not found")
