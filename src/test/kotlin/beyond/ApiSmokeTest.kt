@@ -22,7 +22,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.testcontainers.postgresql.PostgreSQLContainer
 
-/** The one end-to-end check: JSON API → LearningService → Postgres (profiles, goal, gaps, gap overrides), with a "restart" in the middle. */
+/** The one end-to-end check: JSON API → LearningService → Postgres (profiles, goal, gaps, gap overrides, learning path), with a "restart" in the middle. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ApiSmokeTest {
     private val postgres = PostgreSQLContainer("postgres:17").apply { start() }
@@ -63,6 +63,7 @@ class ApiSmokeTest {
             client.delete("/api/profiles/$id/skills/14").status shouldBe HttpStatusCode.OK
 
             client.get("/api/profiles/$id/gaps").status shouldBe HttpStatusCode.NotFound
+            client.get("/api/profiles/$id/path").status shouldBe HttpStatusCode.NotFound
             client.get("/api/goals").body<List<Goal>>().map { it.id } shouldContain "python-data"
             client.put("/api/profiles/$id/goal") {
                 contentType(ContentType.Application.Json); setBody(mapOf("goalId" to "python-data"))
@@ -107,6 +108,12 @@ class ApiSmokeTest {
             analysis.met shouldContainExactly listOf(RequiredSkill(skillId = 92, currentLevel = 3, targetLevel = 3))
             analysis.gaps.map { it.skillId } shouldContainExactly listOf(173, 167, 315, 13)
             analysis.removed.map { it.skillId } shouldContainExactly listOf(75)
+
+            // The path was stored when the goal was chosen, before the overrides; rebuilding it on an override is #7.
+            val path = client.get("/api/profiles/$id/path").body<LearningPath>()
+            // Data Analytics (gap 2) and Python (gap 3) are free; NumPy (gap 2) and Pandas (gap 3) wait for Python.
+            path.steps.map { it.skillId } shouldContainExactly listOf(315, 75, 167, 173)
+            path.nextStep shouldBe Step(skillId = 315, fromLevel = 0, targetLevel = 2)
 
             client.put("/api/profiles/$id/goal") {
                 contentType(ContentType.Application.Json); setBody(mapOf("goalId" to "devops-engineer"))

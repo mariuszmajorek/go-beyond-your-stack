@@ -42,10 +42,12 @@ class LearningService(private val profiles: ProfileRepository, val graph: SkillG
         return profile.copy(skills = profile.skills.filterNot { it.skillId == skillId }).also(profiles::save)
     }
 
-    /** Makes [goalId] the profile's goal, replacing any earlier one. */
+    /** Makes [goalId] the profile's goal, replacing any earlier one, and builds a fresh learning path for it. */
     fun chooseGoal(profileId: Long, goalId: String): Profile {
         val goal = catalog[goalId] ?: throw ValidationException("Goal $goalId is not in the goal catalog")
-        return getProfile(profileId).copy(goalId = goal.id).also(profiles::save)
+        val profile = getProfile(profileId)
+        val path = buildPath(analyzeGaps(profile, goal).gaps, graph)
+        return profile.copy(goalId = goal.id, path = path).also(profiles::save)
     }
 
     /** Makes [skillId] a required skill with [targetLevel], replacing any earlier override for it. */
@@ -81,9 +83,25 @@ class LearningService(private val profiles: ProfileRepository, val graph: SkillG
     /** The profile's gaps and met skills for its goal, or null while it has no goal. */
     fun gapAnalysis(profileId: Long): GapAnalysis? {
         val profile = getProfile(profileId)
-        val goal = profile.goalId?.let { catalog[it] } ?: return null
+        val goal = goalOf(profile) ?: return null
         return analyzeGaps(profile, goal)
     }
+
+    /**
+     * The profile's stored learning path with its next step, or null while it has no goal. A goal chosen before
+     * paths were stored has no steps yet: its path is built and stored on first read.
+     */
+    fun learningPath(profileId: Long): LearningPath? {
+        var profile = getProfile(profileId)
+        val goal = goalOf(profile) ?: return null
+        if (profile.path.isEmpty()) {
+            val path = buildPath(analyzeGaps(profile, goal).gaps, graph)
+            if (path.isNotEmpty()) profile = profile.copy(path = path).also(profiles::save)
+        }
+        return LearningPath(goal, profile.path, profile.path.nextStep())
+    }
+
+    private fun goalOf(profile: Profile): Goal? = profile.goalId?.let { catalog[it] }
 
     private fun requireInGraph(skillId: Int) {
         if (skillId !in graph) throw ValidationException("Skill $skillId is not in the skill graph")

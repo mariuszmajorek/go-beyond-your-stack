@@ -59,6 +59,10 @@ fun Route.apiRoutes(service: LearningService) = route("/api") {
                 val id = call.profileId()
                 call.respond(service.gapAnalysis(id) ?: throw NotFoundException("Profile $id has no goal yet"))
             }
+            get("/path") {
+                val id = call.profileId()
+                call.respond(service.learningPath(id) ?: throw NotFoundException("Profile $id has no goal yet"))
+            }
         }
     }
 }

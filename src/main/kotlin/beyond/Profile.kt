@@ -16,6 +16,8 @@ data class Profile(
     val goalId: String? = null,
     /** Manual changes to the gaps, at most one per skill; they outlive recalculation and goal changes. */
     val gapOverrides: List<GapOverride> = emptyList(),
+    /** The learning path for the goal, in order; stored so each step's state can be tracked. */
+    val path: List<Step> = emptyList(),
 ) {
     /** The profile's level for a skill; [MIN_LEVEL] (None) when the profile doesn't have it. */
     fun levelOf(skillId: Int): Int = skills.firstOrNull { it.skillId == skillId }?.level ?: MIN_LEVEL
@@ -48,6 +50,6 @@ interface ProfileRepository {
     fun all(): List<Profile>
     fun find(id: Long): Profile?
     fun create(name: String): Profile
-    /** Replaces the stored profile (name, total years, skills and goal) with this one. */
+    /** Replaces the stored profile (name, total years, skills, goal and learning path) with this one. */
     fun save(profile: Profile)
 }

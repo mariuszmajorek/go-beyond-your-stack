@@ -14,6 +14,10 @@ class SkillGraph(val skills: List<Skill>) {
     operator fun get(id: Int): Skill? = byId[id]
     operator fun contains(id: Int): Boolean = id in byId
 
+    /** The skill's parent, its parent's parent and so on, nearest first. */
+    fun ancestorsOf(id: Int): List<Int> =
+        generateSequence(byId[id]?.parentId) { byId[it]?.parentId }.takeWhile { it in byId }.toList()
+
     companion object {
         fun load(): SkillGraph {
             val text = SkillGraph::class.java.getResource("/skills.json")?.readText()

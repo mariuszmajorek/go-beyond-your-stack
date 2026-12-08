@@ -26,6 +26,7 @@ import kotlinx.html.label
 import kotlinx.html.li
 import kotlinx.html.main
 import kotlinx.html.meta
+import kotlinx.html.ol
 import kotlinx.html.optGroup
 import kotlinx.html.option
 import kotlinx.html.p
@@ -140,6 +141,11 @@ fun Route.pageRoutes(service: LearningService) {
         }
     }
 
+    get("/profiles/{id}/path") {
+        val profile = service.getProfile(call.profileId())
+        call.respondHtml { pathPage(service.graph, profile, service.learningPath(profile.id)) }
+    }
+
     post("/profiles/{id}/skills/{skillId}/delete") {
         val id = call.profileId()
         call.formAction("/profiles/$id") {
@@ -226,7 +232,8 @@ private fun HTML.profilePage(graph: SkillGraph, profile: Profile, analysis: GapA
 private fun FlowContent.gapAnalysisSection(graph: SkillGraph, profile: Profile, analysis: GapAnalysis) {
     p {
         strong { +analysis.goal.name }; +" (${analysis.goal.kind.label}) · "
-        a("/profiles/${profile.id}/goals") { +"Change goal" }
+        a("/profiles/${profile.id}/goals") { +"Change goal" }; +" · "
+        a("/profiles/${profile.id}/path") { +"Learning path" }
     }
     requiredSkillTable(graph, profile, "Gaps", analysis.gaps, ifEmpty = "No gaps: every required skill is at its target level.", canRemove = true)
     requiredSkillTable(graph, profile, "Met", analysis.met, ifEmpty = "None yet.", canRemove = false)
@@ -297,6 +304,30 @@ private fun FlowContent.undoButton(profileId: Long, skillId: Int) =
         style = "display:inline"
         button { +"Undo" }
     }
+
+private fun HTML.pathPage(graph: SkillGraph, profile: Profile, path: LearningPath?) = page("Learning path", error = null) {
+    p { a("/profiles/${profile.id}") { +"← ${profile.name}" } }
+    h1 { +"Learning path" }
+    if (path == null) {
+        p { +"No goal yet. "; a("/profiles/${profile.id}/goals") { +"Choose a goal" } }
+        return@page
+    }
+    p { +"For "; strong { +path.goal.name }; +" (${path.goal.kind.label}). Parent skills come first, then the smallest level gaps." }
+    if (path.steps.isEmpty()) {
+        p { +"No steps: every required skill is at its target level." }
+        return@page
+    }
+    ol("path") {
+        for (step in path.steps) {
+            val isNext = step == path.nextStep
+            li(if (isNext) "next" else null) {
+                strong { +graph.label(step.skillId) }
+                +" ${LEVEL_NAMES[step.fromLevel]} → ${LEVEL_NAMES[step.targetLevel]}"
+                if (isNext) { +" "; span("badge") { +"Next step" } }
+            }
+        }
+    }
+}
 
 private fun HTML.goalPickerPage(graph: SkillGraph, catalog: GoalCatalog, profile: Profile, error: String?) =
     page("Choose a goal", error) {
@@ -370,6 +401,9 @@ private fun HTML.page(heading: String, error: String?, content: FlowContent.() -
                 form { margin: .25rem 0; }
                 .goal { border: 1px solid #ddd; border-radius: 4px; padding: 0 1rem; margin-bottom: 1rem; }
                 .kind { font-size: .8rem; font-weight: normal; background: #eef; padding: .1rem .4rem; border-radius: 4px; }
+                .path li { padding: .4rem .5rem; margin-bottom: .25rem; border-radius: 4px; }
+                .path li.next { background: #e8f4ea; border: 1px solid #8cc79a; }
+                .badge { font-size: .8rem; background: #2e7d32; color: #fff; padding: .1rem .4rem; border-radius: 4px; }
                 .error { background: #fde8e8; border: 1px solid #f5a3a3; padding: .5rem .75rem; border-radius: 4px; }
                 """.trimIndent()
             }
