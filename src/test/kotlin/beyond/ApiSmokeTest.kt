@@ -8,15 +8,19 @@ import io.kotest.matchers.string.shouldContain
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.plugins.cookies.HttpCookies
 import io.ktor.client.request.delete
+import io.ktor.client.request.forms.submitForm
 import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
+import io.ktor.http.parameters
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
@@ -27,7 +31,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.testcontainers.postgresql.PostgreSQLContainer
 
-/** The one end-to-end check: JSON API → LearningService → Postgres (profiles, goal, gaps, gap overrides, learning path, progress, re-rank), with a "restart" in the middle. */
+/** The one end-to-end check: JSON API → LearningService → Postgres (profiles, goal, gaps, gap overrides, learning path, progress, re-rank) and the theme cookie, with a "restart" in the middle. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ApiSmokeTest {
     private val postgres = PostgreSQLContainer("postgres:17").apply { start() }
@@ -145,6 +149,15 @@ class ApiSmokeTest {
             fallback = evidence.body<Evidence>()
             fallback.proposedLevel shouldBe null
             fallback.notice shouldNotBe null
+
+            // The theme form sets a cookie, and the cookie changes the rendered theme.
+            val browser = createClient { followRedirects = false; install(HttpCookies) }
+            browser.get("/profiles/$id").bodyAsText() shouldContain "<html lang=\"en\">"
+            browser.submitForm("/theme", parameters { append("theme", "dark"); append("back", "/profiles/$id") })
+                .headers[HttpHeaders.Location] shouldBe "/profiles/$id"
+            browser.get("/profiles/$id").bodyAsText() shouldContain "<html data-theme=\"dark\""
+            browser.submitForm("/theme", parameters { append("theme", "system"); append("back", "/") })
+            browser.get("/profiles/$id").bodyAsText() shouldContain "<html lang=\"en\">"
         }
 
         testApplication {

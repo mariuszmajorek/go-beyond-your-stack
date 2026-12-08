@@ -38,6 +38,12 @@ Settings come from the environment. The defaults match `compose.yaml`, so nothin
 | `LLM_TIMEOUT_SECONDS` | `20` (per call) |
 | `FAKE_LLM_FAIL` | unset; `1` makes every call to Claude fail, to show the fallbacks |
 
+## Light and dark mode
+
+The pages follow your system's light or dark setting by default. To override it, use the **Theme** buttons (System, Light, Dark) at the bottom of every page. The choice is a plain form post that stores a `theme` cookie for a year, so it works without JavaScript, and the page renders in that mode from the first byte, with no flash. Choose **System** to follow the system setting again.
+
+Every color comes from CSS custom properties, with one light and one dark palette in `Theme.kt`. A unit test checks that every text and UI color pair in both palettes meets WCAG AA contrast.
+
 ## Claude
 
 The app runs fully without an API key. With `ANTHROPIC_API_KEY` set, Claude (through the official Anthropic Java SDK) maps a goal written in your own words onto skills from the skill graph, which you review before applying, and re-ranks a learning path to suit your background. The key is read from the environment and kept out of storage and logs.
