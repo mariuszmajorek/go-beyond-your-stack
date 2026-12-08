@@ -105,6 +105,29 @@ class PagesTest {
     }
 
     @Test
+    fun `recording a level returns to the edited step and shows the saved level`() = pages { client ->
+        val profile = service.createProfile("Progress dev")
+        val skillId = 92
+        val pathUrl = "/profiles/${profile.id}/path"
+        service.applyFreeTextGoal(profile.id, "SQL only", listOf(Requirement(skillId, 3)))
+
+        for ((level, stepClass) in listOf(1 to "next", 3 to "done", 2 to "next")) {
+            val response = client.submitForm("$pathUrl/steps/$skillId/level", parameters {
+                append("level", level.toString())
+            })
+
+            response.status shouldBe HttpStatusCode.Found
+            response.headers[HttpHeaders.Location] shouldBe "$pathUrl#step-$skillId"
+            service.getProfile(profile.id).levelOf(skillId) shouldBe level
+
+            val html = client.get(pathUrl).bodyAsText()
+            html shouldContain """<li class="$stepClass" id="step-$skillId""""
+            html shouldContain """<p class="step-level">Current level ${LEVEL_NAMES[level]} · Target ${LEVEL_NAMES[3]}</p>"""
+            html shouldContain """<option value="$level" selected="selected">${LEVEL_NAMES[level]}</option>"""
+        }
+    }
+
+    @Test
     fun `forms and links that call Claude are marked to show a pending state`() = pages { client ->
         val profile = service.createProfile("Pending dev")
         service.chooseGoal(profile.id, "python-data")

@@ -246,8 +246,9 @@ fun Route.pageRoutes(service: LearningService) {
         val id = call.profileId()
         val form = call.receiveParameters()
         call.formAction("/profiles/$id/path") {
-            service.recordLevel(id, call.skillId(), form.int("level"))
-            "/profiles/$id/path"
+            val skillId = call.skillId()
+            service.recordLevel(id, skillId, form.int("level"))
+            "/profiles/$id/path#step-$skillId"
         }
     }
 
@@ -564,7 +565,8 @@ private fun FlowContent.pathSteps(graph: SkillGraph, profile: Profile, path: Lea
                         step.state == StepState.DONE -> span("badge done") { +"✓ Done" }
                     }
                 }
-                p("step-level") { stepLevels(step, profile.levelOf(step.skillId)) }
+                val currentLevel = profile.levelOf(step.skillId)
+                p("step-level") { +"Current level ${LEVEL_NAMES[currentLevel]} · Target ${LEVEL_NAMES[step.targetLevel]}" }
                 val stepUrl = "/profiles/${profile.id}/path/steps/${step.skillId}"
                 p("step-links") {
                     a("$stepUrl/coach", classes = "button") {
@@ -579,12 +581,12 @@ private fun FlowContent.pathSteps(graph: SkillGraph, profile: Profile, path: Lea
                 }
                 for (evidence in pending) {
                     if (step.state == StepState.OPEN || (step.state == StepState.DONE && evidence.proposedLevel != null)) {
-                        evidenceReview(stepUrl, evidence, profile.levelOf(step.skillId), step.state == StepState.OPEN)
+                        evidenceReview(stepUrl, evidence, currentLevel, step.state == StepState.OPEN)
                     }
                 }
                 if (step.state == StepState.DONE || (step.state == StepState.OPEN && pending.none { it.notice != null })) {
                     form("$stepUrl/level", method = FormMethod.post, classes = "form-row") {
-                        field("Your level") { levelSelect(profile.levelOf(step.skillId)) }
+                        field("Your level") { levelSelect(currentLevel) }
                         secondaryButton("Record level")
                     }
                 }
@@ -617,8 +619,8 @@ private fun FlowContent.stepLabel(graph: SkillGraph, step: Step) {
     stepLevels(step)
 }
 
-private fun FlowContent.stepLevels(step: Step, currentLevel: Int = step.fromLevel) {
-    val start = if (step.state == StepState.OPEN) minOf(currentLevel, step.fromLevel) else step.fromLevel
+private fun FlowContent.stepLevels(step: Step) {
+    val start = step.fromLevel
     if (start > step.targetLevel) {
         +"Started at ${LEVEL_NAMES[start]} · Target ${LEVEL_NAMES[step.targetLevel]}"
     } else {
