@@ -4,6 +4,7 @@ import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldContain
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -12,6 +13,7 @@ import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
@@ -144,6 +146,18 @@ class ApiSmokeTest {
             path.steps.map { it.skillId } shouldContainExactly listOf(315, 75, 167, 173)
             path.nextStep shouldBe Step(skillId = 315, fromLevel = 0, targetLevel = 2)
             path.progress shouldBe Progress(done = 0, total = 4)
+
+            val coachPath = "/profiles/$id/path/steps/315/coach"
+            val coaching = client.get("/api$coachPath").body<StepCoaching>()
+            coaching.step shouldBe path.nextStep
+            coaching.source shouldBe CoachingSource.FALLBACK
+            coaching.plan.practice shouldContain "Data Analytics"
+            coaching.notice!! shouldContain "The template study plan"
+            client.get("/api/profiles/$id/path/steps/14/coach").status shouldBe HttpStatusCode.NotFound
+            client.get("/profiles/$id/path").bodyAsText() shouldContain coachPath
+            val planPage = client.get(coachPath).bodyAsText()
+            planPage shouldContain "The template study plan"
+            planPage shouldContain coaching.plan.practice
 
             // Raising Data Analytics to its target marks its step done; the next step moves on.
             val recorded = client.put("/api/profiles/$id/path/steps/315/level") {

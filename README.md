@@ -40,9 +40,11 @@ Settings come from the environment. The defaults match `compose.yaml`, so nothin
 
 ## Claude
 
-The app runs fully without an API key. With `ANTHROPIC_API_KEY` set, Claude (through the official Anthropic Java SDK) maps a goal written in your own words onto skills from the skill graph, which you review before applying. The key is read from the environment only; it is never stored or logged.
+The app runs fully without an API key. With `ANTHROPIC_API_KEY` set, Claude (through the official Anthropic Java SDK) maps a goal written in your own words onto skills from the skill graph, which you review before applying. The key is read from the environment and kept out of storage and logs.
 
-Every call has a timeout, and Claude's answer must be JSON in a fixed shape that names only skills from the skill graph with target levels 1–4. If the call times out, fails, returns anything else, or there is no key, the page shows a notice with the reason and uses the nearest catalog goal instead.
+Open **Study plan** on a learning path step to get a review topic, a practice exercise, and a way to check your work, tailored to the skill, its parent when present, and the level change.
+
+Every call has a timeout and requires valid JSON in the feature's expected shape. When Claude is unavailable or its answer fails validation, the page shows a notice with the reason. Goal interpretation uses the nearest catalog goal, and step coaching fills in a template with the skill and its parent.
 
 ## Tests
 
@@ -79,6 +81,7 @@ Every operation the pages offer is also available as JSON. Errors come back as `
 | `PUT /api/profiles/{id}/removed-gaps/{skillId}` | | Gap override: takes the skill out of the gaps |
 | `DELETE /api/profiles/{id}/gap-overrides/{skillId}` | | Undoes the skill's override, back to the goal's default |
 | `GET /api/profiles/{id}/path` | | The learning path for the profile's goal: ordered `steps` (skill, from level, target level, state), the `nextStep`, `progress` (`done` out of `total` steps that are not dropped) and `goalReached` |
+| `GET /api/profiles/{id}/path/steps/{skillId}/coach` | | Generates a study plan for the step with `review`, `practice`, and `check`. The response includes the `step`, the `plan`, and a `source` of `llm` or `fallback`. Fallbacks include a `notice`. Returns 404 when the step is missing |
 | `PUT /api/profiles/{id}/path/steps/{skillId}/level` | `{"level": 3}` | Records a new level for a step's skill (years are kept) and returns the updated learning path |
 
 A profile keeps at most one gap override per skill (`gapOverrides` on the profile). Overrides are kept when the goal changes, and a removed skill stays removed if a later goal requires it.
