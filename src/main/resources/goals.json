@@ -68,7 +68,19 @@
       { "skillId": 14, "targetLevel": 3 },
       { "skillId": 13, "targetLevel": 3 },
       { "skillId": 71, "targetLevel": 2 }
-    ]
+    ],
+    "capstone": {
+      "title": "Build a job queue API and worker",
+      "description": "Build a Go service that accepts background jobs over HTTP, stores their state in PostgreSQL, and lets clients query their progress. Run the API and worker as separate services with Docker Compose.",
+      "rubric": [
+        { "skillId": 52, "criterion": "Show Go handlers and a worker with cancellation, error handling, and automated tests." },
+        { "skillId": 377, "criterion": "Show documented job creation and status endpoints, including validation, status codes, and example requests." },
+        { "skillId": 92, "criterion": "Show SQL that claims jobs safely with concurrent workers, plus a query plan explaining your index choice." },
+        { "skillId": 14, "criterion": "Show versioned PostgreSQL migrations, job state constraints, and an integration test against PostgreSQL." },
+        { "skillId": 13, "criterion": "Show a multi-stage Docker build and a Compose setup that starts the API, worker, and database from a clean checkout." },
+        { "skillId": 71, "criterion": "Show how the API and worker run independently and how jobs recover if the worker stops mid-job." }
+      ]
+    }
   },
   {
     "id": "python-data",

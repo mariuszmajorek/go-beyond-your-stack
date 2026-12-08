@@ -18,7 +18,19 @@ enum class GoalKind {
 data class Requirement(val skillId: Int, val targetLevel: Int)
 
 @Serializable
-data class Goal(val id: String, val name: String, val kind: GoalKind, val requirements: List<Requirement>)
+data class Goal(
+    val id: String,
+    val name: String,
+    val kind: GoalKind,
+    val requirements: List<Requirement>,
+    val capstone: Capstone? = null,
+)
+
+@Serializable
+data class Capstone(val title: String, val description: String, val rubric: List<RubricItem>)
+
+@Serializable
+data class RubricItem(val skillId: Int, val criterion: String)
 
 /** One required skill of the current goal, with the profile's level next to the target level. */
 @Serializable

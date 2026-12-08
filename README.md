@@ -52,6 +52,8 @@ Open **Study plan** on a learning path step to get a review topic, a practice ex
 
 On an open learning path step, you can submit a link or describe what you built. Claude proposes a level from 0 to 4 with a short reason. Include a description if the evidence depends on details from a link, since Claude receives the text you submit. Accept the proposal to update your profile, or reject it to keep your current level.
 
+The Go backend learning path also has a capstone project. Submit one project description to get a separate proposal for each rubric skill. You can record levels yourself when you submit only a link or when automated assessment is unavailable.
+
 Every call has a timeout and requires valid JSON in the feature's expected shape. When Claude is unavailable or its answer fails validation, the page shows a notice with the reason. Goal interpretation uses the nearest catalog goal, step coaching fills in a template with the skill and its parent, and evidence assessment lets you record your own level. A re-rank must answer with JSON listing the open steps' skill IDs; if it fails or the order is invalid, the path keeps its order, with a notice.
 
 ## Tests
@@ -60,7 +62,7 @@ Every call has a timeout and requires valid JSON in the feature's expected shape
 ./gradlew test
 ```
 
-The service tests run against an in-memory profile repository. One smoke test drives the JSON API against a real Postgres started by Testcontainers, so Docker must be running. On **Colima**, point Testcontainers at its socket first:
+The service tests run against an in-memory profile repository. The smoke tests use a real Postgres started by Testcontainers, so Docker must be running. On **Colima**, point Testcontainers at its socket first:
 
 ```sh
 export DOCKER_HOST=unix://$HOME/.colima/default/docker.sock
@@ -92,6 +94,7 @@ Every operation the pages offer is also available as JSON. Errors come back as `
 | `GET /api/profiles/{id}/path/steps/{skillId}/coach` | | Generates a study plan for the step with `review`, `practice`, and `check`. The response includes the `step`, the `plan`, and a `source` of `llm` or `fallback`. Fallbacks include a `notice`. Returns 404 when the step is missing or dropped |
 | `PUT /api/profiles/{id}/path/steps/{skillId}/level` | `{"level": 3}` | Records a new level for a step's skill (years are kept) and returns the updated learning path |
 | `POST /api/profiles/{id}/path/steps/{skillId}/evidence` | `{"text": "..."}` | Stores evidence for an open step and returns the record (201) with an `id`, a proposal and reason, or a fallback notice |
+| `POST /api/profiles/{id}/path/capstone/evidence` | `{"text": "..."}` | Assesses the project for the current goal and returns an evidence record for each rubric skill (201). Use each record's `skillId` and `id` to review it below. |
 | `POST /api/profiles/{id}/path/steps/{skillId}/evidence/{evidenceId}/confirm` | `{"accepted": true}`, `{"accepted": false}` or `{"selfReportedLevel": 3}` | Reviews the proposal or records a level after a fallback, and returns the updated evidence |
 | `POST /api/profiles/{id}/path/re-rank` | | Asks Claude to re-rank the open steps to suit the profile: `source` is `llm` with the stored new `path`, or `fallback` with the path in its earlier order and a `notice` saying why. 400 with fewer than two open steps |
 

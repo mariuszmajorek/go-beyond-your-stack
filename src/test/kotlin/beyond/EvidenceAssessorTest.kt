@@ -21,6 +21,64 @@ class EvidenceAssessorTest {
         createProfile("Dev").also { chooseGoal(it.id, goal.id) }.id
 
     @Test
+    fun `one capstone project produces independently reviewable skill levels`() = runBlocking<Unit> {
+        val graph = SkillGraph.load()
+        val service = LearningService(InMemoryProfileRepository(), graph, GoalCatalog.load(graph), GuardedLlm(
+            LlmAdvisor {
+                """[
+                    {"skillId":52,"assessment":{"level":3,"reason":"Tested a Go worker."}},
+                    {"skillId":377,"assessment":{"level":2,"reason":"Documented the REST API."}},
+                    {"skillId":92,"assessment":{"level":2,"reason":"Wrote SQL queries."}},
+                    {"skillId":14,"assessment":{"level":2,"reason":"Applied PostgreSQL migrations."}},
+                    {"skillId":13,"assessment":{"level":2,"reason":"Built Docker images."}},
+                    {"skillId":71,"assessment":{"level":2,"reason":"Deployed a separate worker."}}
+                ]"""
+            }, DEFAULT_LLM_TIMEOUT,
+        ))
+        val id = service.createProfile("Dev").id
+        service.chooseGoal(id, "go-backend")
+        val project = "I built and tested a Go job service with a separate worker."
+
+        val assessments = service.submitCapstoneEvidence(id, project)
+
+        assessments.map { it.skillId } shouldBe listOf(52, 377, 92, 14, 13, 71)
+        assessments.map { it.text }.distinct() shouldBe listOf(project)
+        val go = assessments.first { it.skillId == 52 }
+        val rest = assessments.first { it.skillId == 377 }
+        go.reason shouldBe "Tested a Go worker."
+        rest.reason shouldBe "Documented the REST API."
+        service.getProfile(id).levelOf(52) shouldBe 0
+
+        service.confirmEvidence(id, go.skillId, go.id, accepted = true)
+        service.confirmEvidence(id, rest.skillId, rest.id, accepted = false)
+
+        service.getProfile(id).levelOf(52) shouldBe 3
+        service.getProfile(id).levelOf(377) shouldBe 0
+        service.learningPath(id)?.progress?.done shouldBe 1
+        service.getProfile(id).evidence.count { it.awaitingReview } shouldBe 4
+    }
+
+    @Test
+    fun `a capstone link without a description offers manual review for every rubric skill`() = runBlocking<Unit> {
+        val graph = SkillGraph.load()
+        val service = LearningService(InMemoryProfileRepository(), graph, GoalCatalog.load(graph), GuardedLlm(
+            LlmAdvisor { error("Claude cannot inspect the link") }, DEFAULT_LLM_TIMEOUT,
+        ))
+        val id = service.createProfile("Dev").id
+        service.chooseGoal(id, "go-backend")
+        val project = "https://example.test/jobs"
+
+        val assessments = service.submitCapstoneEvidence(id, project)
+
+        assessments.size shouldBe 6
+        assessments.all { it.text == project && it.awaitingReview && it.proposedLevel == null } shouldBe true
+        assessments.first().notice.orEmpty() shouldContain "Add a project description"
+        val go = assessments.first { it.skillId == 52 }
+        service.confirmEvidence(id, go.skillId, go.id, selfReportedLevel = 3)
+        service.getProfile(id).levelOf(52) shouldBe 3
+    }
+
+    @Test
     fun `evidence produces a stored proposal without changing the level`() = runBlocking<Unit> {
         val service = service { """{"level":2,"reason":"Built and tested a multi-stage image."}""" }
         val id = service.startPath()

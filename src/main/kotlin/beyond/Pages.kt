@@ -262,6 +262,16 @@ fun Route.pageRoutes(service: LearningService) {
         }
     }
 
+    post("/profiles/{id}/path/capstone/evidence") {
+        val id = call.profileId()
+        val form = call.receiveParameters()
+        call.formAction("/profiles/$id/path") {
+            val assessments = service.submitCapstoneEvidence(id, form["text"].orEmpty())
+            val project = checkNotNull(assessments.first().capstoneEvidence)
+            "/profiles/$id/path#capstone-${project.projectEvidenceId}"
+        }
+    }
+
     post("/profiles/{id}/path/steps/{skillId}/evidence/{evidenceId}/confirm") {
         val id = call.profileId()
         val form = call.receiveParameters()
@@ -269,8 +279,9 @@ fun Route.pageRoutes(service: LearningService) {
             val skillId = call.skillId()
             val accepted = form["accepted"]?.let { it.toBooleanStrictOrNull() ?: invalid("Choose Accept or Reject") }
             val level = form["selfReportedLevel"]?.let { form.int("selfReportedLevel", label = "Level") }
-            service.confirmEvidence(id, skillId, call.evidenceId(), accepted, level)
-            "/profiles/$id/path#step-$skillId"
+            val reviewed = service.confirmEvidence(id, skillId, call.evidenceId(), accepted, level)
+            val anchor = reviewed.capstoneEvidence?.let { "capstone-${it.projectEvidenceId}" } ?: "step-$skillId"
+            "/profiles/$id/path#$anchor"
         }
     }
 
@@ -497,6 +508,7 @@ private suspend fun RoutingCall.pathPage(
                 strong { +path.goal.name }; span("kind") { +path.goal.kind.label }
             }
             p { +"Parent skills come first, followed by the smallest level gaps by default." }
+            if (path.goal.capstone != null) p { a("#capstone") { +"Capstone project" } }
         }
     }
     if (path == null) {
@@ -524,6 +536,38 @@ private suspend fun RoutingCall.pathPage(
         h2 { +"Dropped steps" }
         ul("dropped") { for (step in dropped) li { stepLabel(graph, step) } }
     }
+    path.goal.capstone?.let { capstone -> capstoneProject(graph, profile, path.goal.id, capstone) }
+}
+
+private fun FlowContent.capstoneProject(graph: SkillGraph, profile: Profile, goalId: String, capstone: Capstone) {
+    section("card") {
+        id = "capstone"
+        h2 { +"Capstone project" }
+        h3 { +capstone.title }
+        p { +capstone.description }
+        h3 { +"Rubric" }
+        ul {
+            for (item in capstone.rubric) li {
+                strong { +graph.label(item.skillId) }
+                +" — ${item.criterion}"
+            }
+        }
+        p("hint") { +"Include a description for automated assessment. Claude can only assess the text you provide." }
+        evidenceForm("/profiles/${profile.id}/path/capstone/evidence", "capstone-evidence", "Submit project")
+    }
+    val projects = profile.evidence.filter { it.capstoneEvidence?.goalId == goalId }
+        .groupBy { checkNotNull(it.capstoneEvidence).projectEvidenceId }
+    for ((projectEvidenceId, assessments) in projects.entries.reversed()) section("card") {
+        id = "capstone-$projectEvidenceId"
+        h2 { +"Project assessment" }
+        p { +assessments.first().text }
+        assessments.first().notice?.let { p("notice") { +it } }
+        for (assessment in assessments) {
+            evidenceReview(profile.id, assessment, profile.levelOf(assessment.skillId)) {
+                h3 { +graph.label(assessment.skillId) }
+            }
+        }
+    }
 }
 
 private fun FlowContent.pathSteps(graph: SkillGraph, profile: Profile, path: LearningPath) {
@@ -542,7 +586,7 @@ private fun FlowContent.pathSteps(graph: SkillGraph, profile: Profile, path: Lea
             p { strong { +"Next step " }; a("#step-${next.skillId}") { +graph.label(next.skillId) } }
         }
     }
-    val pendingEvidence = profile.evidence.filter { it.awaitingReview }.groupBy { it.skillId }
+    val pendingEvidence = profile.evidence.filter { it.capstoneEvidence == null && it.awaitingReview }.groupBy { it.skillId }
     if (path.openSteps.size >= 2) {
         form("/profiles/${profile.id}/path/re-rank", method = FormMethod.post, classes = "form-row") {
             pending()
@@ -577,11 +621,14 @@ private fun FlowContent.pathSteps(graph: SkillGraph, profile: Profile, path: Lea
                 }
                 val pending = pendingEvidence[step.skillId].orEmpty()
                 if (step.state == StepState.OPEN) {
-                    evidenceForm(stepUrl, step.skillId)
+                    evidenceForm("$stepUrl/evidence", "evidence-${step.skillId}")
                 }
                 for (evidence in pending) {
                     if (step.state == StepState.OPEN || (step.state == StepState.DONE && evidence.proposedLevel != null)) {
-                        evidenceReview(stepUrl, evidence, currentLevel, step.state == StepState.OPEN)
+                        evidenceReview(profile.id, evidence, currentLevel, canAccept = step.state == StepState.OPEN) {
+                            p { +evidence.text }
+                            evidence.notice?.let { p("notice") { +it } }
+                        }
                     }
                 }
                 if (step.state == StepState.DONE || (step.state == StepState.OPEN && pending.none { it.notice != null })) {
@@ -628,38 +675,48 @@ private fun FlowContent.stepLevels(step: Step) {
     }
 }
 
-private fun FlowContent.evidenceForm(stepUrl: String, skillId: Int) {
-    form("$stepUrl/evidence", method = FormMethod.post, classes = "evidence-form") {
+private fun FlowContent.evidenceForm(action: String, fieldId: String, submitLabel: String = "Submit evidence") {
+    form(action, method = FormMethod.post, classes = "evidence-form") {
         pending()
         field("Link or description of what you built") {
             textArea(rows = "2") {
-                id = "evidence-$skillId"
+                id = fieldId
                 name = "text"
                 required = true
                 maxLength = MAX_EVIDENCE_LENGTH.toString()
                 placeholder = "Describe what the link shows so Claude can assess it."
             }
         }
-        primaryButton("Submit evidence")
+        primaryButton(submitLabel)
     }
 }
 
-private fun FlowContent.evidenceReview(stepUrl: String, evidence: Evidence, currentLevel: Int, canAccept: Boolean) {
+private fun FlowContent.evidenceReview(
+    profileId: Long,
+    evidence: Evidence,
+    currentLevel: Int,
+    canAccept: Boolean = true,
+    summary: FlowContent.() -> Unit,
+) {
     section("evidence-review") {
-        p { +evidence.text }
+        summary()
         val level = evidence.proposedLevel
-        val action = "$stepUrl/evidence/${evidence.id}/confirm"
+        val action = "/profiles/$profileId/path/steps/${evidence.skillId}/evidence/${evidence.id}/confirm"
         if (level != null) {
             p { strong { +"Claude proposes ${LEVEL_NAMES[level]}" }; +". ${evidence.reason.orEmpty()}" }
-            form(action, method = FormMethod.post, classes = "actions") {
+            if (evidence.awaitingReview) form(action, method = FormMethod.post, classes = "actions") {
                 if (canAccept) button(type = ButtonType.submit, name = "accepted", classes = "primary") { value = "true"; +"Accept" }
                 button(type = ButtonType.submit, name = "accepted") { value = "false"; +"Reject" }
+            } else {
+                p { +(if (evidence.accepted == true) "Accepted" else "Rejected") }
             }
         } else {
-            p("notice") { +evidence.notice.orEmpty() }
-            form(action, method = FormMethod.post, classes = "form-row") {
+            val recorded = evidence.selfReportedLevel
+            if (recorded == null) form(action, method = FormMethod.post, classes = "form-row") {
                 field("Your level") { levelSelect(currentLevel, name = "selfReportedLevel") }
                 primaryButton("Record your level")
+            } else {
+                p { +"Recorded ${LEVEL_NAMES[recorded]}" }
             }
         }
     }

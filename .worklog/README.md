@@ -175,6 +175,14 @@ The first command should list the commits for that decision. The second should s
 - **Commits:** aa1c447 (walking skeleton, #2), plus its review fixes
 - **Looking back:** to fill in at the end.
 
+### D12. Review capstone evidence one skill at a time
+
+- **Context:** Issue #13 asks for one project with an assessment for each rubric skill and independent evidence review.
+- **Options considered:** one project-level decision, one grouped set of per-skill evidence records, or a separate project and assessment store.
+- **Choice:** assess one description against the whole rubric and group the resulting evidence records by project. Open manual review for link-only evidence or an unavailable assessment. Add a capstone Postgres smoke test alongside the original D11 smoke test.
+- **Why:** project evidence uses the existing per-skill decisions and writes levels through the existing transaction. Each record is usable on its own, at the cost of repeating the project text.
+- **Agent's role:** Codex implemented the issue, chose the evidence grouping, and used review feedback to handle link-only evidence through the manual fallback.
+
 ## Anything else
 
-Built in a new repository with the kit copied in as the first commit. The decisions above were settled in one design interview with the coding agent before any code was written.
+Built in a new repository with the kit copied in as the first commit. The initial implementation decisions (D1–D11) were settled in one design interview with the coding agent before any code was written.

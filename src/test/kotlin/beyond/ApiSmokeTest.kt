@@ -26,18 +26,16 @@ import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.TestInstance
 import org.testcontainers.postgresql.PostgreSQLContainer
 
-/** The one end-to-end check: JSON API → LearningService → Postgres (profiles, goal, gaps, gap overrides, learning path, progress, re-rank) and the theme cookie, with a "restart" in the middle. */
-@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+/** End-to-end checks for the JSON API, HTML forms, and persistence across a restart. */
 class ApiSmokeTest {
     private val postgres = PostgreSQLContainer("postgres:17").apply { start() }
     private val config = DbConfig(postgres.jdbcUrl, postgres.username, postgres.password)
 
-    @AfterAll
+    @AfterEach
     fun stop() = postgres.stop()
 
     /** What the scripted Claude answers to a re-rank; every other call goes to the test's advisor. */
@@ -53,6 +51,53 @@ class ApiSmokeTest {
         }
         application { module(service) }
         return createClient { install(ContentNegotiation) { json() } }
+    }
+
+    @Test
+    fun `capstone fallback keeps the project available after a restart`() {
+        var id = 0L
+        val project = "I built a job queue API and tested the worker."
+        testApplication {
+            val client = app()
+            id = client.post("/api/profiles") {
+                contentType(ContentType.Application.Json)
+                setBody(CreateProfileRequest("Capstone dev"))
+            }.body<Profile>().id
+            client.put("/api/profiles/$id/skills/52") {
+                contentType(ContentType.Application.Json)
+                setBody(SkillRequest(level = 3, years = 2))
+            }.status shouldBe HttpStatusCode.OK
+            client.put("/api/profiles/$id/goal") {
+                contentType(ContentType.Application.Json)
+                setBody(GoalRequest("go-backend"))
+            }.status shouldBe HttpStatusCode.OK
+            val pathUrl = "/profiles/$id/path"
+            val path = client.get(pathUrl).bodyAsText()
+            path shouldContain "Build a job queue API and worker"
+            path shouldContain "Show Go handlers and a worker with cancellation"
+            val review = client.submitForm("$pathUrl/capstone/evidence", parameters { append("text", project) })
+            review.status shouldBe HttpStatusCode.Found
+            review.headers[HttpHeaders.Location].orEmpty() shouldContain "$pathUrl#capstone-"
+        }
+
+        testApplication {
+            val client = app()
+            val pathUrl = "/profiles/$id/path"
+            val review = client.get(pathUrl).bodyAsText()
+            review shouldContain project
+            review shouldContain "Claude could not assess the evidence"
+            val profile = client.get("/api/profiles/$id").body<Profile>()
+            profile.evidence.count { it.awaitingReview && it.proposedLevel == null } shouldBe 6
+            val go = profile.evidence.single { it.skillId == 52 }
+            val action = "$pathUrl/steps/52/evidence/${go.id}/confirm"
+            review shouldContain action
+            val recorded = client.submitForm(action, parameters { append("selfReportedLevel", "2") })
+            recorded.status shouldBe HttpStatusCode.Found
+            client.get(pathUrl).bodyAsText() shouldContain "Recorded 2 – Intermediate"
+            client.get("/api/profiles/$id").body<Profile>().skills shouldBe listOf(ProfileSkill(52, 2, 2))
+            val path = client.get("/api/profiles/$id/path").body<LearningPath>()
+            path.openSteps.single { it.skillId == 52 }.targetLevel shouldBe 3
+        }
     }
 
     @Test

@@ -84,15 +84,30 @@ class LearningService(
 
     /** Assesses evidence for an open step and stores the result for review. */
     suspend fun submitEvidence(profileId: Long, skillId: Int, text: String): Evidence {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) throw ValidationException("Enter a link or describe what you built")
-        if (trimmed.length > MAX_EVIDENCE_LENGTH) throw ValidationException("Evidence must be at most $MAX_EVIDENCE_LENGTH characters")
-        if ('\u0000' in trimmed) throw ValidationException("Evidence cannot contain a null character")
+        val trimmed = validateEvidenceText(text)
         val skill = graph[skillId] ?: throw ValidationException("Skill $skillId is not in the skill graph")
         getProfile(profileId).withCurrentPath().requireOpenStep(skillId)
         val evidence = evidenceAssessor.assess(UUID.randomUUID().toString(), skill, trimmed)
         updateProfile(profileId) { it.copy(evidence = it.evidence + evidence) }
         return evidence
+    }
+
+    /** Assesses one project against every skill in the current goal's capstone rubric. */
+    suspend fun submitCapstoneEvidence(profileId: Long, text: String): List<Evidence> {
+        val trimmed = validateEvidenceText(text)
+        val goal = goalOf(getProfile(profileId))?.takeIf { it.capstone != null }
+            ?: throw ValidationException("The current goal has no capstone project")
+        val assessments = evidenceAssessor.assessCapstone(goal, graph, trimmed)
+        updateProfile(profileId) { it.copy(evidence = it.evidence + assessments) }
+        return assessments
+    }
+
+    private fun validateEvidenceText(text: String): String {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) throw ValidationException("Enter a link or describe what you built")
+        if (trimmed.length > MAX_EVIDENCE_LENGTH) throw ValidationException("Evidence must be at most $MAX_EVIDENCE_LENGTH characters")
+        if ('\u0000' in trimmed) throw ValidationException("Evidence cannot contain a null character")
+        return trimmed
     }
 
     /** Reviews a proposal or records a self-reported level after a fallback, keeping the skill's years. */
@@ -121,14 +136,22 @@ class LearningService(
             }
 
             val level = if (accepted == true) evidence.proposedLevel else selfReportedLevel
-            val profile = if (level != null) {
-                val current = stored.withCurrentPath()
-                current.requireOpenStep(skillId)
-                current.withSkill(ProfileSkill(skillId, level, current.yearsOf(skillId)))
-            } else stored
+            val profile = if (level == null) stored else stored.withEvidenceLevel(evidence, level)
             profile.copy(evidence = profile.evidence.map { if (it.id == evidenceId) reviewed else it })
         }
         return updated.evidence.first { it.id == evidenceId }
+    }
+
+    private fun Profile.withEvidenceLevel(evidence: Evidence, level: Int): Profile {
+        val skillId = evidence.skillId
+        val current = withCurrentPath()
+        if (evidence.capstoneEvidence == null) current.requireOpenStep(skillId)
+        val updated = current.withSkill(ProfileSkill(skillId, level, current.yearsOf(skillId)))
+        val goal = goalOf(updated) ?: return updated
+        // A capstone also covers skills that already met their target when the learning path was built.
+        if (updated.path.any { it.skillId == skillId && it.state != StepState.DROPPED }) return updated
+        val analysis = analyzeGaps(updated, goal)
+        return if (analysis.gaps.any { it.skillId == skillId }) recalculatePath(updated, analysis, graph).profile else updated
     }
 
     /** Makes [skillId] a required skill with [targetLevel], replacing any earlier override for it. */
