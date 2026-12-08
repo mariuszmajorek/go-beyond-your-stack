@@ -124,7 +124,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** done = profile level ≥ target. The user can submit evidence that the LLM assesses to propose a new level; on LLM failure the user self-reports.
 - **Why:** one deterministic rule, with the LLM as an assistant rather than the judge of record.
 - **Agent's role:** agent proposed; I accepted.
-- **Commits:** pending
+- **Commits:** progress check (#6): done rule, next step, progress and goal reached; evidence pending
 - **Looking back:** to fill in at the end.
 
 ### D8. Path changes recompute and show a diff; dropped steps are kept

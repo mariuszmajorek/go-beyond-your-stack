@@ -78,11 +78,14 @@ Every operation the pages offer is also available as JSON. Errors come back as `
 | `PUT /api/profiles/{id}/added-gaps/{skillId}` | `{"targetLevel": 2}` | Gap override: makes any skill from the skill graph a required skill with this target level (1–4) |
 | `PUT /api/profiles/{id}/removed-gaps/{skillId}` | | Gap override: takes the skill out of the gaps |
 | `DELETE /api/profiles/{id}/gap-overrides/{skillId}` | | Undoes the skill's override, back to the goal's default |
-| `GET /api/profiles/{id}/path` | | The learning path for the profile's goal: ordered `steps` (skill, from level, target level, state) and the `nextStep` |
+| `GET /api/profiles/{id}/path` | | The learning path for the profile's goal: ordered `steps` (skill, from level, target level, state), the `nextStep`, `progress` (`done` out of `total` steps that are not dropped) and `goalReached` |
+| `PUT /api/profiles/{id}/path/steps/{skillId}/level` | `{"level": 3}` | Records a new level for a step's skill (years are kept) and returns the updated learning path |
 
 A profile keeps at most one gap override per skill (`gapOverrides` on the profile). Overrides are kept when the goal changes, and a removed skill stays removed if a later goal requires it.
 
 Choosing a goal builds and stores the learning path: one step per gap, a parent skill before its child (also across a level of the graph that is not a gap), then the smaller level gap first, then by skill name.
+
+A step is done exactly when the profile's level for its skill is at or above the target level, however the level was set (the path page, the profile page or the API); lowering the level opens it again. The next step is the first step that is neither done nor dropped, and the goal is reached when every step that is not dropped is done.
 
 The goal catalog ships in `src/main/resources/goals.json`. The app refuses to start if a goal names a skill ID that is not in the skill graph, or a target level outside 1–4.
 

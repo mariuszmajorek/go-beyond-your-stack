@@ -42,13 +42,13 @@ class LearningService(
         requireYears(years)
         val profile = getProfile(profileId)
         val skills = profile.skills.filterNot { it.skillId == skillId } + ProfileSkill(skillId, level, years)
-        return profile.copy(skills = skills).also(profiles::save)
+        return profile.copy(skills = skills).withStepStates().also(profiles::save)
     }
 
     fun removeSkill(profileId: Long, skillId: Int): Profile {
         requireInGraph(skillId)
         val profile = getProfile(profileId)
-        return profile.copy(skills = profile.skills.filterNot { it.skillId == skillId }).also(profiles::save)
+        return profile.copy(skills = profile.skills.filterNot { it.skillId == skillId }).withStepStates().also(profiles::save)
     }
 
     /** Makes [goalId] the profile's goal, replacing any earlier one, and builds a fresh learning path for it. */
@@ -121,18 +121,33 @@ class LearningService(
     }
 
     /**
-     * The profile's stored learning path with its next step, or null while it has no goal. A goal chosen before
-     * paths were stored has no steps yet: its path is built and stored on first read.
+     * The profile's stored learning path with its next step and progress, or null while it has no goal. A goal chosen
+     * before paths were stored has no steps yet: its path is built and stored on first read. Likewise, step states
+     * stored before levels marked steps done are brought up to date and stored.
      */
     fun learningPath(profileId: Long): LearningPath? {
-        var profile = getProfile(profileId)
-        val goal = goalOf(profile) ?: return null
-        if (profile.path.isEmpty()) {
-            val path = buildPath(analyzeGaps(profile, goal).gaps, graph)
-            if (path.isNotEmpty()) profile = profile.copy(path = path).also(profiles::save)
-        }
-        return LearningPath(goal, profile.path, profile.path.nextStep())
+        val stored = getProfile(profileId)
+        val goal = goalOf(stored) ?: return null
+        val built = if (stored.path.isEmpty()) stored.copy(path = buildPath(analyzeGaps(stored, goal).gaps, graph)) else stored
+        val profile = built.withStepStates()
+        if (profile.path != stored.path) profiles.save(profile)
+        return learningPathOf(goal, profile.path)
     }
+
+    /**
+     * Records a new level for the skill of a step on the profile's learning path, keeping its years, and returns the
+     * path with each step's state brought up to date.
+     */
+    fun recordLevel(profileId: Long, skillId: Int, level: Int): LearningPath {
+        val path = learningPath(profileId) ?: throw ValidationException("Choose a goal before recording progress")
+        if (path.steps.none { it.skillId == skillId && it.state != StepState.DROPPED }) {
+            throw ValidationException("Skill $skillId is not a step on the learning path")
+        }
+        val profile = setSkill(profileId, skillId, level, getProfile(profileId).yearsOf(skillId))
+        return learningPathOf(path.goal, profile.path)
+    }
+
+    private fun Profile.withStepStates(): Profile = copy(path = path.withStatesFor(this))
 
     private fun goalOf(profile: Profile): Goal? = profile.freeTextGoal ?: profile.goalId?.let { catalog[it] }
 

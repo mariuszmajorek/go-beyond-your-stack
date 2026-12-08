@@ -23,7 +23,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.testcontainers.postgresql.PostgreSQLContainer
 
-/** The one end-to-end check: JSON API → LearningService → Postgres (profiles, goal, gaps, gap overrides, learning path), with a "restart" in the middle. */
+/** The one end-to-end check: JSON API → LearningService → Postgres (profiles, goal, gaps, gap overrides, learning path, progress), with a "restart" in the middle. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ApiSmokeTest {
     private val postgres = PostgreSQLContainer("postgres:17").apply { start() }
@@ -143,6 +143,20 @@ class ApiSmokeTest {
             // Data Analytics (gap 2) and Python (gap 3) are free; NumPy (gap 2) and Pandas (gap 3) wait for Python.
             path.steps.map { it.skillId } shouldContainExactly listOf(315, 75, 167, 173)
             path.nextStep shouldBe Step(skillId = 315, fromLevel = 0, targetLevel = 2)
+            path.progress shouldBe Progress(done = 0, total = 4)
+
+            // Raising Data Analytics to its target marks its step done; the next step moves on.
+            val recorded = client.put("/api/profiles/$id/path/steps/315/level") {
+                contentType(ContentType.Application.Json); setBody(mapOf("level" to 2))
+            }.body<LearningPath>()
+            recorded.nextStep?.skillId shouldBe 75
+            val progressed = client.get("/api/profiles/$id/path").body<LearningPath>()
+            progressed.steps.first() shouldBe Step(skillId = 315, fromLevel = 0, targetLevel = 2, state = StepState.DONE)
+            progressed.progress shouldBe Progress(done = 1, total = 4)
+            progressed.goalReached shouldBe false
+            client.put("/api/profiles/$id/path/steps/14/level") {
+                contentType(ContentType.Application.Json); setBody(mapOf("level" to 2))
+            }.status shouldBe HttpStatusCode.BadRequest
 
             client.put("/api/profiles/$id/goal") {
                 contentType(ContentType.Application.Json); setBody(mapOf("goalId" to "devops-engineer"))

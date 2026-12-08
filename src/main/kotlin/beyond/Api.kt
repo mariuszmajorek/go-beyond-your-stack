@@ -18,6 +18,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class InterpretGoalRequest(val text: String)
 @Serializable data class FreeTextGoalRequest(val name: String, val requirements: List<Requirement>)
 @Serializable data class AddedGapRequest(val targetLevel: Int)
+@Serializable data class LevelRequest(val level: Int)
 
 /** JSON API: the same profile operations as the HTML pages. */
 fun Route.apiRoutes(service: LearningService) = route("/api") {
@@ -72,6 +73,10 @@ fun Route.apiRoutes(service: LearningService) = route("/api") {
             get("/path") {
                 val id = call.profileId()
                 call.respond(service.learningPath(id) ?: throw NotFoundException("Profile $id has no goal yet"))
+            }
+            put("/path/steps/{skillId}/level") {
+                val request = call.receive<LevelRequest>()
+                call.respond(service.recordLevel(call.profileId(), call.skillId(), request.level))
             }
         }
     }

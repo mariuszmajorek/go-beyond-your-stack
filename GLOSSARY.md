@@ -73,6 +73,14 @@ _Avoid_: Deleted, removed, cancelled
 **Next step**:
 The first step on the learning path that is neither done nor dropped.
 
+**Progress**:
+The done steps out of all steps on the learning path that are not dropped.
+_Avoid_: Completion, score
+
+**Goal reached**:
+The state of a learning path once every step that is not dropped is done.
+_Avoid_: Finished, complete
+
 **Path change**:
 A recalculation of the learning path after the goal or a gap override changes, reported as steps kept, added and dropped.
 _Avoid_: Reset, regeneration

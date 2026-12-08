@@ -24,6 +24,9 @@ data class Profile(
     /** The profile's level for a skill; [MIN_LEVEL] (None) when the profile doesn't have it. */
     fun levelOf(skillId: Int): Int = skills.firstOrNull { it.skillId == skillId }?.level ?: MIN_LEVEL
 
+    /** The profile's years of experience with a skill; 0 when the profile doesn't have it. */
+    fun yearsOf(skillId: Int): Int = skills.firstOrNull { it.skillId == skillId }?.years ?: 0
+
     /** Skills the person added as gaps, with the target level each should reach. */
     val addedGaps: List<GapOverride.Added> get() = gapOverrides.filterIsInstance<GapOverride.Added>()
 

@@ -168,7 +168,16 @@ fun Route.pageRoutes(service: LearningService) {
 
     get("/profiles/{id}/path") {
         val profile = service.getProfile(call.profileId())
-        call.respondHtml { pathPage(service.graph, profile, service.learningPath(profile.id)) }
+        call.respondHtml { pathPage(service.graph, profile, service.learningPath(profile.id), call.error()) }
+    }
+
+    post("/profiles/{id}/path/steps/{skillId}/level") {
+        val id = call.profileId()
+        val form = call.receiveParameters()
+        call.formAction("/profiles/$id/path") {
+            service.recordLevel(id, call.skillId(), form.int("level"))
+            "/profiles/$id/path"
+        }
     }
 
     post("/profiles/{id}/skills/{skillId}/delete") {
@@ -330,7 +339,7 @@ private fun FlowContent.undoButton(profileId: Long, skillId: Int) =
         button { +"Undo" }
     }
 
-private fun HTML.pathPage(graph: SkillGraph, profile: Profile, path: LearningPath?) = page("Learning path", error = null) {
+private fun HTML.pathPage(graph: SkillGraph, profile: Profile, path: LearningPath?, error: String?) = page("Learning path", error) {
     p { a("/profiles/${profile.id}") { +"← ${profile.name}" } }
     h1 { +"Learning path" }
     if (path == null) {
@@ -342,13 +351,29 @@ private fun HTML.pathPage(graph: SkillGraph, profile: Profile, path: LearningPat
         p { +"No steps: every required skill is at its target level." }
         return@page
     }
+    if (path.goalReached) {
+        p("reached") { strong { +"Goal reached! " }; +"Every step is done: you have reached ${path.goal.name}." }
+    }
+    p { strong { +"Progress: " }; +"${path.progress.done} of ${path.progress.total} steps done" }
     ol("path") {
         for (step in path.steps) {
             val isNext = step == path.nextStep
-            li(if (isNext) "next" else null) {
+            li(if (isNext) "next" else step.state.name.lowercase()) {
                 strong { +graph.label(step.skillId) }
                 +" ${LEVEL_NAMES[step.fromLevel]} → ${LEVEL_NAMES[step.targetLevel]}"
-                if (isNext) { +" "; span("badge") { +"Next step" } }
+                when {
+                    isNext -> { +" "; span("badge") { +"Next step" } }
+                    step.state == StepState.DONE -> { +" "; span("badge") { +"Done" } }
+                    step.state == StepState.DROPPED -> { +" "; span("badge dropped") { +"Dropped" } }
+                }
+                if (step.state != StepState.DROPPED) {
+                    form("/profiles/${profile.id}/path/steps/${step.skillId}/level", method = FormMethod.post) {
+                        label { +"Your level " }
+                        levelSelect(profile.levelOf(step.skillId))
+                        +" "
+                        button { +"Record level" }
+                    }
+                }
             }
         }
     }
@@ -497,6 +522,10 @@ private fun HTML.page(heading: String, error: String?, content: FlowContent.() -
                 .notice { background: #fff6dd; border: 1px solid #e8c766; padding: .5rem .75rem; border-radius: 4px; }
                 .path li { padding: .4rem .5rem; margin-bottom: .25rem; border-radius: 4px; }
                 .path li.next { background: #e8f4ea; border: 1px solid #8cc79a; }
+                .path li.done { color: #555; }
+                .path li.dropped { color: #888; text-decoration: line-through; }
+                .badge.dropped { background: #888; }
+                .reached { background: #e8f4ea; border: 1px solid #8cc79a; padding: .5rem .75rem; border-radius: 4px; }
                 .badge { font-size: .8rem; background: #2e7d32; color: #fff; padding: .1rem .4rem; border-radius: 4px; }
                 .error { background: #fde8e8; border: 1px solid #f5a3a3; padding: .5rem .75rem; border-radius: 4px; }
                 """.trimIndent()

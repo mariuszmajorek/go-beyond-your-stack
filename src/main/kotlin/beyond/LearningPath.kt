@@ -14,9 +14,33 @@ enum class StepState {
 @Serializable
 data class Step(val skillId: Int, val fromLevel: Int, val targetLevel: Int, val state: StepState = StepState.OPEN)
 
-/** The ordered steps for the profile's goal, and the next step (null when none is left). */
+/**
+ * The ordered steps for the profile's goal, the next step (null when none is left), progress, and whether the goal is
+ * reached: every step that is not dropped is done. Build one with [learningPathOf].
+ */
 @Serializable
-data class LearningPath(val goal: Goal, val steps: List<Step>, val nextStep: Step?)
+data class LearningPath(val goal: Goal, val steps: List<Step>, val nextStep: Step?, val progress: Progress, val goalReached: Boolean)
+
+/** Done steps out of all steps that are not dropped. */
+@Serializable
+data class Progress(val done: Int, val total: Int)
+
+/** The learning path for [goal] over its stored [steps], with the next step and progress worked out from them. */
+fun learningPathOf(goal: Goal, steps: List<Step>): LearningPath {
+    val nextStep = steps.nextStep()
+    val counted = steps.filter { it.state != StepState.DROPPED }
+    val progress = Progress(done = counted.count { it.state == StepState.DONE }, total = counted.size)
+    return LearningPath(goal, steps, nextStep, progress, goalReached = nextStep == null)
+}
+
+/**
+ * Each step's state for the profile's current levels (D7): done exactly when the level is at or above the target,
+ * open otherwise. A dropped step stays dropped.
+ */
+fun List<Step>.withStatesFor(profile: Profile): List<Step> = map { step ->
+    if (step.state == StepState.DROPPED) step
+    else step.copy(state = if (profile.levelOf(step.skillId) >= step.targetLevel) StepState.DONE else StepState.OPEN)
+}
 
 /** The first step that is neither done nor dropped. */
 fun List<Step>.nextStep(): Step? = firstOrNull { it.state == StepState.OPEN }
