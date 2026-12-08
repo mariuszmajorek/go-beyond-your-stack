@@ -30,12 +30,14 @@ class LearningService(
         return profiles.create(trimmed)
     }
 
+    @Synchronized
     fun setTotalYears(profileId: Long, totalYears: Int?): Profile {
         if (totalYears != null) requireYears(totalYears)
         return getProfile(profileId).copy(totalYears = totalYears).also(profiles::save)
     }
 
     /** Adds the skill to the profile, or edits it if the profile already has it. */
+    @Synchronized
     fun setSkill(profileId: Long, skillId: Int, level: Int, years: Int): Profile {
         requireInGraph(skillId)
         if (level !in MIN_LEVEL..MAX_LEVEL) throw ValidationException("Level must be between $MIN_LEVEL and $MAX_LEVEL, got $level")
@@ -45,26 +47,28 @@ class LearningService(
         return profile.copy(skills = skills).withStepStates().also(profiles::save)
     }
 
+    @Synchronized
     fun removeSkill(profileId: Long, skillId: Int): Profile {
         requireInGraph(skillId)
         val profile = getProfile(profileId)
         return profile.copy(skills = profile.skills.filterNot { it.skillId == skillId }).withStepStates().also(profiles::save)
     }
 
-    /** Makes [goalId] the profile's goal, replacing any earlier one, and builds a fresh learning path for it. */
-    fun chooseGoal(profileId: Long, goalId: String): Profile {
+    /** Makes [goalId] the profile's goal and recalculates its learning path. */
+    @Synchronized
+    fun chooseGoal(profileId: Long, goalId: String): PathChange {
         val goal = catalog[goalId] ?: throw ValidationException("Goal $goalId is not in the goal catalog")
         val profile = getProfile(profileId)
-        val path = buildPath(analyzeGaps(profile, goal).gaps, graph)
-        return profile.copy(goalId = goal.id, freeTextGoal = null, path = path).also(profiles::save)
+        return savePathChange(profile.copy(goalId = goal.id, freeTextGoal = null))
     }
 
     /**
-     * Makes a reviewed goal proposal the profile's goal, replacing any earlier one, and builds a fresh learning path
+     * Makes a reviewed goal proposal the profile's goal, replacing any earlier one, and recalculates the learning path
      * for it. The proposal comes back from the person, who may have edited it, so it is checked against the skill
      * graph again.
      */
-    fun applyFreeTextGoal(profileId: Long, name: String, requirements: List<Requirement>): Profile {
+    @Synchronized
+    fun applyFreeTextGoal(profileId: Long, name: String, requirements: List<Requirement>): PathChange {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) throw ValidationException("A goal needs a name")
         if (requirements.isEmpty()) throw ValidationException("A goal needs at least one skill")
@@ -72,8 +76,7 @@ class LearningService(
         if (problems.isNotEmpty()) throw ValidationException("This goal can't be applied: ${problems.joinToString("; ")}")
         val goal = freeTextGoal(trimmed, requirements)
         val profile = getProfile(profileId)
-        val path = buildPath(analyzeGaps(profile, goal).gaps, graph)
-        return profile.copy(goalId = null, freeTextGoal = goal, path = path).also(profiles::save)
+        return savePathChange(profile.copy(goalId = null, freeTextGoal = goal))
     }
 
     /** Proposes a goal for [text], the person's own words; nothing is stored until they apply it. */
@@ -84,7 +87,8 @@ class LearningService(
     }
 
     /** Makes [skillId] a required skill with [targetLevel], replacing any earlier override for it. */
-    fun addGap(profileId: Long, skillId: Int, targetLevel: Int): Profile {
+    @Synchronized
+    fun addGap(profileId: Long, skillId: Int, targetLevel: Int): PathChange {
         requireInGraph(skillId)
         if (targetLevel !in TARGET_LEVELS) {
             throw ValidationException("Target level must be between ${TARGET_LEVELS.first} and ${TARGET_LEVELS.last}, got $targetLevel")
@@ -93,7 +97,8 @@ class LearningService(
     }
 
     /** Takes [skillId] out of the gaps, replacing any earlier override for it. */
-    fun removeGap(profileId: Long, skillId: Int): Profile {
+    @Synchronized
+    fun removeGap(profileId: Long, skillId: Int): PathChange {
         requireInGraph(skillId)
         return replaceGapOverride(profileId, GapOverride.Removed(skillId))
     }
@@ -102,15 +107,26 @@ class LearningService(
      * Drops the profile's override for [skillId], if any, so the goal decides again. Not checked against the skill
      * graph, so an override for a skill the graph has since lost can still be undone.
      */
-    fun undoGapOverride(profileId: Long, skillId: Int): Profile {
-        val profile = getProfile(profileId)
-        return profile.copy(gapOverrides = profile.gapOverrides.filterNot { it.skillId == skillId }).also(profiles::save)
+    @Synchronized
+    fun undoGapOverride(profileId: Long, skillId: Int): PathChange {
+        return changeGapOverrides(profileId, skillId, null)
     }
 
-    private fun replaceGapOverride(profileId: Long, gapOverride: GapOverride): Profile {
+    private fun replaceGapOverride(profileId: Long, gapOverride: GapOverride): PathChange =
+        changeGapOverrides(profileId, gapOverride.skillId, gapOverride)
+
+    private fun changeGapOverrides(profileId: Long, skillId: Int, replacement: GapOverride?): PathChange {
         val profile = getProfile(profileId)
-        val overrides = profile.gapOverrides.filterNot { it.skillId == gapOverride.skillId } + gapOverride
-        return profile.copy(gapOverrides = overrides).also(profiles::save)
+        val overrides = profile.gapOverrides.filterNot { it.skillId == skillId } + listOfNotNull(replacement)
+        return savePathChange(profile.copy(gapOverrides = overrides))
+    }
+
+    private fun savePathChange(profile: Profile): PathChange {
+        val goal = goalOf(profile)
+        val change = if (goal == null) PathChange(profile, null, null)
+        else recalculatePath(profile, analyzeGaps(profile, goal), graph)
+        profiles.save(change.profile)
+        return change
     }
 
     /** The profile's gaps and met skills for its goal, or null while it has no goal. */
@@ -125,6 +141,7 @@ class LearningService(
      * before paths were stored has no steps yet: its path is built and stored on first read. Likewise, step states
      * stored before levels marked steps done are brought up to date and stored.
      */
+    @Synchronized
     fun learningPath(profileId: Long): LearningPath? {
         val stored = getProfile(profileId)
         val goal = goalOf(stored) ?: return null
@@ -138,6 +155,7 @@ class LearningService(
      * Records a new level for the skill of a step on the profile's learning path, keeping its years, and returns the
      * path with each step's state brought up to date.
      */
+    @Synchronized
     fun recordLevel(profileId: Long, skillId: Int, level: Int): LearningPath {
         val path = learningPath(profileId) ?: throw ValidationException("Choose a goal before recording progress")
         if (path.steps.none { it.skillId == skillId && it.state != StepState.DROPPED }) {
