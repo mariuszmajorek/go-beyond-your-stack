@@ -44,7 +44,9 @@ The app runs fully without an API key. With `ANTHROPIC_API_KEY` set, Claude (thr
 
 Open **Study plan** on a learning path step to get a review topic, a practice exercise, and a way to check your work, tailored to the skill, its parent when present, and the level change.
 
-Every call has a timeout and requires valid JSON in the feature's expected shape. When Claude is unavailable or its answer fails validation, the page shows a notice with the reason. Goal interpretation uses the nearest catalog goal, and step coaching fills in a template with the skill and its parent.
+On an open learning path step, you can submit a link or describe what you built. Claude proposes a level from 0 to 4 with a short reason. Include a description if the evidence depends on details from a link, since Claude receives the text you submit. Accept the proposal to update your profile, or reject it to keep your current level.
+
+Every call has a timeout and requires valid JSON in the feature's expected shape. When Claude is unavailable or its answer fails validation, the page shows a notice with the reason. Goal interpretation uses the nearest catalog goal, step coaching fills in a template with the skill and its parent, and evidence assessment lets you record your own level.
 
 ## Tests
 
@@ -83,10 +85,16 @@ Every operation the pages offer is also available as JSON. Errors come back as `
 | `GET /api/profiles/{id}/path` | | The learning path for the profile's goal: ordered `steps` (skill, from level, target level, state), the `nextStep`, `progress` (`done` out of `total` steps that are not dropped) and `goalReached` |
 | `GET /api/profiles/{id}/path/steps/{skillId}/coach` | | Generates a study plan for the step with `review`, `practice`, and `check`. The response includes the `step`, the `plan`, and a `source` of `llm` or `fallback`. Fallbacks include a `notice`. Returns 404 when the step is missing |
 | `PUT /api/profiles/{id}/path/steps/{skillId}/level` | `{"level": 3}` | Records a new level for a step's skill (years are kept) and returns the updated learning path |
+| `POST /api/profiles/{id}/path/steps/{skillId}/evidence` | `{"text": "..."}` | Stores evidence for an open step and returns the record (201) with an `id`, a proposal and reason, or a fallback notice |
+| `POST /api/profiles/{id}/path/steps/{skillId}/evidence/{evidenceId}/confirm` | `{"accepted": true}`, `{"accepted": false}` or `{"selfReportedLevel": 3}` | Reviews the proposal or records a level after a fallback, and returns the updated evidence |
+
+Evidence and review outcomes are available under `evidence` on the profile. A proposal's `accepted` flag is set after review. The fallback outcome is stored as `selfReportedLevel`.
 
 A profile keeps at most one gap override per skill (`gapOverrides` on the profile). Overrides are kept when the goal changes, and a removed skill stays removed if a later goal requires it.
 
-Choosing a goal builds and stores the learning path: one step per gap, a parent skill before its child (also across a level of the graph that is not a gap), then the smaller level gap first, then by skill name.
+Choosing a goal builds and stores the learning path. Changing the goal or editing a gap override recalculates it. A parent skill comes before its child (also across a level of the graph that is not a gap), then the smaller level gap comes first, then skill name breaks ties. Steps that still apply keep their progress. Dropped steps remain visible in the learning path's history and are reactivated if needed again.
+
+Goal and gap override mutations return the updated profile with a `diff` field. It contains lists of `kept`, `added`, `dropped` and `reAdded` steps, plus `nextStep`. An override on a profile without a goal returns `diff: null`.
 
 A step is done exactly when the profile's level for its skill is at or above the target level, however the level was set (the path page, the profile page or the API); lowering the level opens it again. The next step is the first step that is neither done nor dropped, and the goal is reached when every step that is not dropped is done.
 

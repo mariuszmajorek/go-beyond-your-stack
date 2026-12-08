@@ -20,6 +20,8 @@ import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
@@ -34,9 +36,9 @@ class ApiSmokeTest {
     @AfterAll
     fun stop() = postgres.stop()
 
-    private fun ApplicationTestBuilder.app(): HttpClient {
+    private fun ApplicationTestBuilder.app(advisor: LlmAdvisor = FailingLlmAdvisor("Claude is not configured")): HttpClient {
         val service = SkillGraph.load().let { graph ->
-            LearningService(PostgresProfileRepository(Db.connect(config)), graph, GoalCatalog.load(graph))
+            LearningService(PostgresProfileRepository(Db.connect(config)), graph, GoalCatalog.load(graph), GuardedLlm(advisor, DEFAULT_LLM_TIMEOUT))
         }
         application { module(service) }
         return createClient { install(ContentNegotiation) { json() } }
@@ -46,6 +48,7 @@ class ApiSmokeTest {
     fun `profile and goal operations go through the JSON API and survive a restart`() {
         var id = 0L
         var ownWordsId = 0L
+        lateinit var fallback: Evidence
         testApplication {
             val client = app()
 
@@ -82,7 +85,11 @@ class ApiSmokeTest {
             client.put("/api/profiles/$id/added-gaps/14") {
                 contentType(ContentType.Application.Json); setBody(mapOf("targetLevel" to 3))
             }.status shouldBe HttpStatusCode.OK
-            client.put("/api/profiles/$id/removed-gaps/75").status shouldBe HttpStatusCode.OK
+            val removed = client.put("/api/profiles/$id/removed-gaps/75").body<JsonObject>()
+            removed - "diff" shouldBe client.get("/api/profiles/$id").body<JsonObject>()
+            val diff = Json.decodeFromJsonElement(PathDiff.serializer(), removed.getValue("diff"))
+            diff.dropped shouldContainExactly listOf(Step(75, 0, 3, StepState.DROPPED))
+            diff.nextStep shouldBe Step(315, 0, 2)
             client.delete("/api/profiles/$id/gap-overrides/14").status shouldBe HttpStatusCode.OK
             client.put("/api/profiles/$id/added-gaps/13") {
                 contentType(ContentType.Application.Json); setBody(mapOf("targetLevel" to 9))
@@ -122,10 +129,19 @@ class ApiSmokeTest {
                 contentType(ContentType.Application.Json)
                 setBody(FreeTextGoalRequest("Ghost", listOf(Requirement(999_999, 3))))
             }.status shouldBe HttpStatusCode.BadRequest
+
+            val evidence = client.post("/api/profiles/$ownWordsId/path/steps/52/evidence") {
+                contentType(ContentType.Application.Json)
+                setBody(EvidenceRequest("I built a small Go service."))
+            }
+            evidence.status shouldBe HttpStatusCode.Created
+            fallback = evidence.body<Evidence>()
+            fallback.proposedLevel shouldBe null
+            fallback.notice shouldNotBe null
         }
 
         testApplication {
-            val client = app()
+            val client = app { """{"level":3,"reason":"Diagnosed production failures and added tracing."}""" }
 
             val profile = client.get("/api/profiles/$id").body<Profile>()
             profile.name shouldBe "Smoke dev"
@@ -140,10 +156,10 @@ class ApiSmokeTest {
             analysis.gaps.map { it.skillId } shouldContainExactly listOf(173, 167, 315, 13)
             analysis.removed.map { it.skillId } shouldContainExactly listOf(75)
 
-            // The path was stored when the goal was chosen, before the overrides; rebuilding it on an override is #7.
+            // Overrides update the stored path and keep dropped steps in history across a restart.
             val path = client.get("/api/profiles/$id/path").body<LearningPath>()
-            // Data Analytics (gap 2) and Python (gap 3) are free; NumPy (gap 2) and Pandas (gap 3) wait for Python.
-            path.steps.map { it.skillId } shouldContainExactly listOf(315, 75, 167, 173)
+            path.steps.filter { it.state != StepState.DROPPED }.map { it.skillId } shouldContainExactly listOf(315, 13, 167, 173)
+            path.steps.filter { it.state == StepState.DROPPED }.map { it.skillId }.toSet() shouldBe setOf(75, 14)
             path.nextStep shouldBe Step(skillId = 315, fromLevel = 0, targetLevel = 2)
             path.progress shouldBe Progress(done = 0, total = 4)
 
@@ -163,7 +179,7 @@ class ApiSmokeTest {
             val recorded = client.put("/api/profiles/$id/path/steps/315/level") {
                 contentType(ContentType.Application.Json); setBody(mapOf("level" to 2))
             }.body<LearningPath>()
-            recorded.nextStep?.skillId shouldBe 75
+            recorded.nextStep?.skillId shouldBe 13
             val progressed = client.get("/api/profiles/$id/path").body<LearningPath>()
             progressed.steps.first() shouldBe Step(skillId = 315, fromLevel = 0, targetLevel = 2, state = StepState.DONE)
             progressed.progress shouldBe Progress(done = 1, total = 4)
@@ -185,6 +201,44 @@ class ApiSmokeTest {
             ownWords.freeTextGoal shouldBe freeTextGoal("Go microservices", listOf(Requirement(52, 3), Requirement(92, 2)))
             client.get("/api/profiles/$ownWordsId/gaps").body<GapAnalysis>().gaps.map { it.skillId } shouldContainExactly listOf(52)
             client.get("/api/profiles/$ownWordsId/path").body<LearningPath>().nextStep shouldBe Step(skillId = 52, fromLevel = 0, targetLevel = 3)
+
+            ownWords.evidence shouldBe listOf(fallback)
+            val evidencePath = "/api/profiles/$ownWordsId/path/steps/52/evidence"
+            val pathPage = "/profiles/$ownWordsId/path"
+            val fallbackPage = client.get(pathPage).bodyAsText()
+            fallbackPage shouldContain "Submit evidence"
+            fallbackPage shouldContain "Claude could not assess the evidence"
+            fallbackPage shouldContain "Record your level"
+            val selfReported = client.post("$evidencePath/${fallback.id}/confirm") {
+                contentType(ContentType.Application.Json)
+                setBody(ConfirmEvidenceRequest(selfReportedLevel = 1))
+            }.body<Evidence>()
+            selfReported.selfReportedLevel shouldBe 1
+
+            val proposal = client.post(evidencePath) {
+                contentType(ContentType.Application.Json)
+                setBody(EvidenceRequest("I traced failures in a production Go service."))
+            }.body<Evidence>()
+            val anotherProposal = client.post(evidencePath) {
+                contentType(ContentType.Application.Json)
+                setBody(EvidenceRequest("I added OpenTelemetry spans to the service."))
+            }.body<Evidence>()
+            val reviewPage = client.get(pathPage).bodyAsText()
+            reviewPage shouldContain "Claude proposes 3"
+            reviewPage shouldContain "Diagnosed production failures and added tracing."
+            val accepted = client.post("$evidencePath/${proposal.id}/confirm") {
+                contentType(ContentType.Application.Json)
+                setBody(ConfirmEvidenceRequest(accepted = true))
+            }.body<Evidence>()
+            accepted.accepted shouldBe true
+            client.get(pathPage).bodyAsText() shouldContain "${anotherProposal.id}/confirm"
+            val rejected = client.post("$evidencePath/${anotherProposal.id}/confirm") {
+                contentType(ContentType.Application.Json)
+                setBody(ConfirmEvidenceRequest(accepted = false))
+            }.body<Evidence>()
+            rejected.accepted shouldBe false
+            client.get("/api/profiles/$ownWordsId").body<Profile>().evidence shouldBe listOf(selfReported, accepted, rejected)
+            client.get("/api/profiles/$ownWordsId/path").body<LearningPath>().goalReached shouldBe true
         }
     }
 }

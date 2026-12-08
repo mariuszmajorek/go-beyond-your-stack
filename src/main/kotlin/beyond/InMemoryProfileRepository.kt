@@ -14,4 +14,7 @@ class InMemoryProfileRepository : ProfileRepository {
     @Synchronized override fun save(profile: Profile) {
         profiles[profile.id] = profile
     }
+
+    @Synchronized override fun update(id: Long, change: (Profile) -> Profile): Profile? =
+        profiles[id]?.let(change)?.also(::save)
 }

@@ -1,5 +1,6 @@
 package beyond
 
+import java.sql.Connection.TRANSACTION_REPEATABLE_READ
 import org.jetbrains.exposed.v1.core.Column
 import org.jetbrains.exposed.v1.core.ReferenceOption
 import org.jetbrains.exposed.v1.core.ResultRow
@@ -60,9 +61,23 @@ private object PathSteps : Table("path_steps") {
     override val primaryKey = PrimaryKey(profileId, skillId)
 }
 
+private object StepEvidence : Table("step_evidence") {
+    val profileId = reference("profile_id", Profiles, onDelete = ReferenceOption.CASCADE)
+    val id = text("id")
+    val skillId = integer("skill_id")
+    val evidenceText = text("evidence_text")
+    val proposedLevel = short("proposed_level").nullable()
+    val reason = text("reason").nullable()
+    val notice = text("notice").nullable()
+    val accepted = bool("accepted").nullable()
+    val selfReportedLevel = short("self_reported_level").nullable()
+    val position = integer("position")
+    override val primaryKey = PrimaryKey(profileId, id)
+}
+
 /** Postgres adapter for the ProfileRepository port. The schema is owned by Flyway migrations. */
 class PostgresProfileRepository(private val db: Database) : ProfileRepository {
-    override fun all(): List<Profile> = transaction(db) {
+    override fun all(): List<Profile> = transaction(db, transactionIsolation = TRANSACTION_REPEATABLE_READ) {
         val skillsByProfile = ProfileSkills.selectAll().byPosition(ProfileSkills.position)
             .groupBy({ it[ProfileSkills.profileId].value }, ::toSkill)
         val requirementsByProfile = GoalRequirements.selectAll().orderBy(GoalRequirements.position to SortOrder.ASC)
@@ -71,18 +86,30 @@ class PostgresProfileRepository(private val db: Database) : ProfileRepository {
             .groupBy({ it[ProfileGapOverrides.profileId].value }, ::toOverride)
         val stepsByProfile = PathSteps.selectAll().byPosition(PathSteps.position)
             .groupBy({ it[PathSteps.profileId].value }, ::toStep)
+        val evidenceByProfile = StepEvidence.selectAll().byPosition(StepEvidence.position)
+            .groupBy({ it[StepEvidence.profileId].value }, ::toEvidence)
         Profiles.selectAll().orderBy(Profiles.id to SortOrder.ASC).map { row ->
             val id = row[Profiles.id].value
             row.toProfile(
                 skillsByProfile[id].orEmpty(), overridesByProfile[id].orEmpty(), stepsByProfile[id].orEmpty(),
-                requirementsByProfile[id].orEmpty(),
+                requirementsByProfile[id].orEmpty(), evidenceByProfile[id].orEmpty(),
             )
         }
     }
 
-    override fun find(id: Long): Profile? = transaction(db) {
-        val row = Profiles.selectAll().where { Profiles.id eq id }.singleOrNull() ?: return@transaction null
-        row.toProfile(
+    override fun find(id: Long): Profile? = transaction(db, transactionIsolation = TRANSACTION_REPEATABLE_READ) { load(id) }
+
+    override fun update(id: Long, change: (Profile) -> Profile): Profile? = transaction(db) {
+        val stored = load(id, lock = true) ?: return@transaction null
+        val updated = change(stored)
+        if (updated != stored) saveProfile(updated, writeEvidence = updated.evidence != stored.evidence)
+        updated
+    }
+
+    private fun load(id: Long, lock: Boolean = false): Profile? {
+        val query = Profiles.selectAll().where { Profiles.id eq id }
+        val row = (if (lock) query.forUpdate() else query).singleOrNull() ?: return null
+        return row.toProfile(
             skills = ProfileSkills.selectAll().where { ProfileSkills.profileId eq id }
                 .byPosition(ProfileSkills.position).map(::toSkill),
             gapOverrides = ProfileGapOverrides.selectAll().where { ProfileGapOverrides.profileId eq id }
@@ -91,6 +118,8 @@ class PostgresProfileRepository(private val db: Database) : ProfileRepository {
                 .byPosition(PathSteps.position).map(::toStep),
             goalRequirements = GoalRequirements.selectAll().where { GoalRequirements.profileId eq id }
                 .byPosition(GoalRequirements.position).map(::toRequirement),
+            evidence = StepEvidence.selectAll().where { StepEvidence.profileId eq id }
+                .byPosition(StepEvidence.position).map(::toEvidence),
         )
     }
 
@@ -100,52 +129,69 @@ class PostgresProfileRepository(private val db: Database) : ProfileRepository {
     }
 
     override fun save(profile: Profile) {
-        transaction(db) {
-            Profiles.update({ Profiles.id eq profile.id }) {
-                it[name] = profile.name
-                it[totalYears] = profile.totalYears
-                it[goalId] = profile.goalId
-                it[freeTextGoalName] = profile.freeTextGoal?.name
-            }
-            ProfileSkills.deleteWhere { ProfileSkills.profileId eq profile.id }
-            ProfileSkills.batchInsert(profile.skills.withIndex()) { (index, skill) ->
-                this[ProfileSkills.profileId] = profile.id
-                this[ProfileSkills.skillId] = skill.skillId
-                this[ProfileSkills.level] = skill.level.toShort()
-                this[ProfileSkills.years] = skill.years
-                this[ProfileSkills.position] = index
-            }
-            GoalRequirements.deleteWhere { GoalRequirements.profileId eq profile.id }
-            GoalRequirements.batchInsert(profile.freeTextGoal?.requirements.orEmpty().withIndex()) { (index, requirement) ->
-                this[GoalRequirements.profileId] = profile.id
-                this[GoalRequirements.skillId] = requirement.skillId
-                this[GoalRequirements.targetLevel] = requirement.targetLevel.toShort()
-                this[GoalRequirements.position] = index
-            }
-            PathSteps.deleteWhere { PathSteps.profileId eq profile.id }
-            PathSteps.batchInsert(profile.path.withIndex()) { (index, step) ->
-                this[PathSteps.profileId] = profile.id
-                this[PathSteps.skillId] = step.skillId
-                this[PathSteps.fromLevel] = step.fromLevel.toShort()
-                this[PathSteps.targetLevel] = step.targetLevel.toShort()
-                this[PathSteps.state] = step.state.name.lowercase()
-                this[PathSteps.position] = index
-            }
-            ProfileGapOverrides.deleteWhere { ProfileGapOverrides.profileId eq profile.id }
-            ProfileGapOverrides.batchInsert(profile.gapOverrides.withIndex()) { (index, override) ->
-                this[ProfileGapOverrides.profileId] = profile.id
-                this[ProfileGapOverrides.skillId] = override.skillId
-                this[ProfileGapOverrides.position] = index
-                when (override) {
-                    is GapOverride.Added -> {
-                        this[ProfileGapOverrides.kind] = ADDED
-                        this[ProfileGapOverrides.targetLevel] = override.targetLevel.toShort()
-                    }
-                    is GapOverride.Removed -> {
-                        this[ProfileGapOverrides.kind] = REMOVED
-                        this[ProfileGapOverrides.targetLevel] = null
-                    }
+        transaction(db) { saveProfile(profile, writeEvidence = true) }
+    }
+
+    private fun saveProfile(profile: Profile, writeEvidence: Boolean) {
+        Profiles.update({ Profiles.id eq profile.id }) {
+            it[name] = profile.name
+            it[totalYears] = profile.totalYears
+            it[goalId] = profile.goalId
+            it[freeTextGoalName] = profile.freeTextGoal?.name
+        }
+        ProfileSkills.deleteWhere { ProfileSkills.profileId eq profile.id }
+        ProfileSkills.batchInsert(profile.skills.withIndex()) { (index, skill) ->
+            this[ProfileSkills.profileId] = profile.id
+            this[ProfileSkills.skillId] = skill.skillId
+            this[ProfileSkills.level] = skill.level.toShort()
+            this[ProfileSkills.years] = skill.years
+            this[ProfileSkills.position] = index
+        }
+        GoalRequirements.deleteWhere { GoalRequirements.profileId eq profile.id }
+        GoalRequirements.batchInsert(profile.freeTextGoal?.requirements.orEmpty().withIndex()) { (index, requirement) ->
+            this[GoalRequirements.profileId] = profile.id
+            this[GoalRequirements.skillId] = requirement.skillId
+            this[GoalRequirements.targetLevel] = requirement.targetLevel.toShort()
+            this[GoalRequirements.position] = index
+        }
+        PathSteps.deleteWhere { PathSteps.profileId eq profile.id }
+        PathSteps.batchInsert(profile.path.withIndex()) { (index, step) ->
+            this[PathSteps.profileId] = profile.id
+            this[PathSteps.skillId] = step.skillId
+            this[PathSteps.fromLevel] = step.fromLevel.toShort()
+            this[PathSteps.targetLevel] = step.targetLevel.toShort()
+            this[PathSteps.state] = step.state.name.lowercase()
+            this[PathSteps.position] = index
+        }
+        ProfileGapOverrides.deleteWhere { ProfileGapOverrides.profileId eq profile.id }
+        ProfileGapOverrides.batchInsert(profile.gapOverrides.withIndex()) { (index, override) ->
+            this[ProfileGapOverrides.profileId] = profile.id
+            this[ProfileGapOverrides.skillId] = override.skillId
+            this[ProfileGapOverrides.position] = index
+            when (override) {
+                is GapOverride.Added -> {
+                    this[ProfileGapOverrides.kind] = ADDED
+                    this[ProfileGapOverrides.targetLevel] = override.targetLevel.toShort()
                 }
+                is GapOverride.Removed -> {
+                    this[ProfileGapOverrides.kind] = REMOVED
+                    this[ProfileGapOverrides.targetLevel] = null
+                }
+            }
+        }
+        if (writeEvidence) {
+            StepEvidence.deleteWhere { StepEvidence.profileId eq profile.id }
+            StepEvidence.batchInsert(profile.evidence.withIndex()) { (index, evidence) ->
+                this[StepEvidence.profileId] = profile.id
+                this[StepEvidence.id] = evidence.id
+                this[StepEvidence.skillId] = evidence.skillId
+                this[StepEvidence.evidenceText] = evidence.text
+                this[StepEvidence.proposedLevel] = evidence.proposedLevel?.toShort()
+                this[StepEvidence.reason] = evidence.reason
+                this[StepEvidence.notice] = evidence.notice
+                this[StepEvidence.accepted] = evidence.accepted
+                this[StepEvidence.selfReportedLevel] = evidence.selfReportedLevel?.toShort()
+                this[StepEvidence.position] = index
             }
         }
     }
@@ -157,10 +203,11 @@ class PostgresProfileRepository(private val db: Database) : ProfileRepository {
         gapOverrides: List<GapOverride>,
         path: List<Step>,
         goalRequirements: List<Requirement>,
+        evidence: List<Evidence>,
     ) = Profile(
         this[Profiles.id].value, this[Profiles.name], this[Profiles.totalYears], skills, this[Profiles.goalId],
         freeTextGoal = this[Profiles.freeTextGoalName]?.let { freeTextGoal(it, goalRequirements) },
-        gapOverrides = gapOverrides, path = path,
+        gapOverrides = gapOverrides, path = path, evidence = evidence,
     )
 
     private fun toRequirement(row: ResultRow) =
@@ -174,6 +221,12 @@ class PostgresProfileRepository(private val db: Database) : ProfileRepository {
         row[PathSteps.fromLevel].toInt(),
         row[PathSteps.targetLevel].toInt(),
         StepState.valueOf(row[PathSteps.state].uppercase()),
+    )
+
+    private fun toEvidence(row: ResultRow) = Evidence(
+        row[StepEvidence.id], row[StepEvidence.skillId], row[StepEvidence.evidenceText],
+        row[StepEvidence.proposedLevel]?.toInt(), row[StepEvidence.reason], row[StepEvidence.notice],
+        row[StepEvidence.accepted], row[StepEvidence.selfReportedLevel]?.toInt(),
     )
 
     private fun toOverride(row: ResultRow): GapOverride {

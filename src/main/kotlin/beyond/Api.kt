@@ -1,15 +1,20 @@
 package beyond
 
 import io.ktor.http.HttpStatusCode
+import io.ktor.serialization.kotlinx.json.DefaultJson
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
+import io.ktor.server.routing.RoutingCall
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 
 @Serializable data class CreateProfileRequest(val name: String)
 @Serializable data class TotalYearsRequest(val totalYears: Int?)
@@ -19,6 +24,8 @@ import kotlinx.serialization.Serializable
 @Serializable data class FreeTextGoalRequest(val name: String, val requirements: List<Requirement>)
 @Serializable data class AddedGapRequest(val targetLevel: Int)
 @Serializable data class LevelRequest(val level: Int)
+@Serializable data class EvidenceRequest(val text: String)
+@Serializable data class ConfirmEvidenceRequest(val accepted: Boolean? = null, val selfReportedLevel: Int? = null)
 
 /** JSON API: the same profile operations as the HTML pages. */
 fun Route.apiRoutes(service: LearningService) = route("/api") {
@@ -50,21 +57,21 @@ fun Route.apiRoutes(service: LearningService) = route("/api") {
             }
             put("/goal") {
                 val request = call.receive<GoalRequest>()
-                call.respond(service.chooseGoal(call.profileId(), request.goalId))
+                call.respondPathChange(service.chooseGoal(call.profileId(), request.goalId))
             }
             put("/free-text-goal") {
                 val request = call.receive<FreeTextGoalRequest>()
-                call.respond(service.applyFreeTextGoal(call.profileId(), request.name, request.requirements))
+                call.respondPathChange(service.applyFreeTextGoal(call.profileId(), request.name, request.requirements))
             }
             put("/added-gaps/{skillId}") {
                 val request = call.receive<AddedGapRequest>()
-                call.respond(service.addGap(call.profileId(), call.skillId(), request.targetLevel))
+                call.respondPathChange(service.addGap(call.profileId(), call.skillId(), request.targetLevel))
             }
             put("/removed-gaps/{skillId}") {
-                call.respond(service.removeGap(call.profileId(), call.skillId()))
+                call.respondPathChange(service.removeGap(call.profileId(), call.skillId()))
             }
             delete("/gap-overrides/{skillId}") {
-                call.respond(service.undoGapOverride(call.profileId(), call.skillId()))
+                call.respondPathChange(service.undoGapOverride(call.profileId(), call.skillId()))
             }
             get("/gaps") {
                 val id = call.profileId()
@@ -81,6 +88,24 @@ fun Route.apiRoutes(service: LearningService) = route("/api") {
                 val request = call.receive<LevelRequest>()
                 call.respond(service.recordLevel(call.profileId(), call.skillId(), request.level))
             }
+            route("/path/steps/{skillId}/evidence") {
+                post {
+                    val request = call.receive<EvidenceRequest>()
+                    call.respond(HttpStatusCode.Created, service.submitEvidence(call.profileId(), call.skillId(), request.text))
+                }
+                post("/{evidenceId}/confirm") {
+                    val request = call.receive<ConfirmEvidenceRequest>()
+                    call.respond(service.confirmEvidence(
+                        call.profileId(), call.skillId(), call.evidenceId(), request.accepted, request.selfReportedLevel,
+                    ))
+                }
+            }
         }
     }
+}
+
+/** Keeps the profile fields at the top level and adds the diff for this mutation. */
+private suspend fun RoutingCall.respondPathChange(change: PathChange) {
+    val profile = DefaultJson.encodeToJsonElement(change.profile).jsonObject
+    respond(JsonObject(profile + ("diff" to DefaultJson.encodeToJsonElement(change.diff))))
 }

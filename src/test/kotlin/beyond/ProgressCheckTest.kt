@@ -63,9 +63,9 @@ class ProgressCheckTest {
     fun `dropped steps count towards neither done nor total`() {
         val repository = InMemoryProfileRepository()
         val service = LearningService(repository, graph, GoalCatalog(listOf(goal), graph))
-        val dev = service.chooseGoal(service.createProfile("Dev").id, "goal")
-        // A path change (#7) drops steps; until then, drop one by hand.
-        repository.save(dev.copy(path = dev.path.map { if (it.skillId == 4) it.copy(state = StepState.DROPPED) else it }))
+        val dev = service.createProfile("Dev")
+        service.chooseGoal(dev.id, "goal")
+        service.removeGap(dev.id, skillId = 4)
 
         val path = service.recordLevel(dev.id, skillId = 6, level = 2)
 
@@ -109,7 +109,7 @@ class ProgressCheckTest {
     fun `a path stored before levels marked steps done gets its states on read`() {
         val repository = InMemoryProfileRepository()
         val service = LearningService(repository, graph, GoalCatalog(listOf(goal), graph))
-        val dev = service.chooseGoal(service.createProfile("Dev").id, "goal")
+        val dev = service.chooseGoal(service.createProfile("Dev").id, "goal").profile
         repository.save(dev.copy(skills = listOf(ProfileSkill(skillId = 6, level = 2, years = 1)))) // level raised, step still open
 
         service.learningPath(dev.id)!!.progress shouldBe Progress(done = 1, total = 2)

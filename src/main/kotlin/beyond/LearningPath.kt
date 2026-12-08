@@ -25,6 +25,39 @@ data class LearningPath(val goal: Goal, val steps: List<Step>, val nextStep: Ste
 @Serializable
 data class Progress(val done: Int, val total: Int)
 
+@Serializable
+data class PathDiff(
+    val kept: List<Step>,
+    val added: List<Step>,
+    val dropped: List<Step>,
+    val reAdded: List<Step>,
+    val nextStep: Step?,
+)
+
+data class PathChange(val profile: Profile, val path: LearningPath?, val diff: PathDiff?)
+
+/** Reconciles steps by skill (D8), keeping done steps that still apply alongside the new gaps. */
+fun recalculatePath(profile: Profile, analysis: GapAnalysis, graph: SkillGraph): PathChange {
+    val previous = profile.path.withStatesFor(profile).associateBy { it.skillId }
+    val required = analysis.gaps + analysis.met.filter { previous[it.skillId]?.state == StepState.DONE }
+    val active = buildPath(required, graph).map { step ->
+        val old = previous[step.skillId]
+        if (old == null) step else step.copy(fromLevel = old.fromLevel)
+    }.withStatesFor(profile)
+    val activeIds = active.mapTo(mutableSetOf()) { it.skillId }
+    val dropped = profile.path.filterNot { it.skillId in activeIds }
+    val steps = active + dropped.map { it.copy(state = StepState.DROPPED) }
+    val path = learningPathOf(analysis.goal, steps)
+    val diff = PathDiff(
+        kept = active.filter { previous[it.skillId]?.let { old -> old.state != StepState.DROPPED } == true },
+        added = active.filter { it.skillId !in previous },
+        dropped = dropped.filter { it.state != StepState.DROPPED }.map { it.copy(state = StepState.DROPPED) },
+        reAdded = active.filter { previous[it.skillId]?.state == StepState.DROPPED },
+        nextStep = path.nextStep,
+    )
+    return PathChange(profile.copy(path = steps), path, diff)
+}
+
 /** The learning path for [goal] over its stored [steps], with the next step and progress worked out from them. */
 fun learningPathOf(goal: Goal, steps: List<Step>): LearningPath {
     val nextStep = steps.nextStep()
@@ -46,13 +79,16 @@ fun List<Step>.withStatesFor(profile: Profile): List<Step> = map { step ->
 fun List<Step>.nextStep(): Step? = firstOrNull { it.state == StepState.OPEN }
 
 /**
- * One step per gap (D6). A step comes after every gap that is one of its ancestors in the skill graph;
+ * One step per supplied skill (D6), including any done steps retained during recalculation.
+ * A step comes after every supplied skill that is one of its ancestors in the skill graph;
  * of the steps free to go next, the one with the smaller level gap goes first, then by skill name.
  */
-fun buildPath(gaps: List<RequiredSkill>, graph: SkillGraph): List<Step> {
-    val gapIds = gaps.map { it.skillId }.toSet()
-    val waitingFor = gaps.associate { gap -> gap.skillId to graph.ancestorsOf(gap.skillId).filter { it in gapIds }.toMutableSet() }
-    val remaining = gaps.sortedWith(
+fun buildPath(skills: List<RequiredSkill>, graph: SkillGraph): List<Step> {
+    val skillIds = skills.map { it.skillId }.toSet()
+    val waitingFor = skills.associate { skill ->
+        skill.skillId to graph.ancestorsOf(skill.skillId).filter { it in skillIds }.toMutableSet()
+    }
+    val remaining = skills.sortedWith(
         compareBy<RequiredSkill>({ it.targetLevel - it.currentLevel }, { graph[it.skillId]?.name }, { it.skillId }),
     ).toMutableList()
     val ordered = mutableListOf<RequiredSkill>()
