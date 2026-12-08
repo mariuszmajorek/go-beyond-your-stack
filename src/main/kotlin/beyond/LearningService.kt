@@ -19,6 +19,7 @@ class LearningService(
     llm: GuardedLlm = GuardedLlm(FailingLlmAdvisor("Claude is not configured"), DEFAULT_LLM_TIMEOUT),
 ) {
     private val goalInterpreter = GoalInterpreter(llm, graph, catalog)
+    private val pathReRanker = PathReRanker(llm, graph)
 
     fun listProfiles(): List<Profile> = profiles.all()
 
@@ -146,6 +147,32 @@ class LearningService(
         val profile = setSkill(profileId, skillId, level, getProfile(profileId).yearsOf(skillId))
         return learningPathOf(path.goal, profile.path)
     }
+
+    /**
+     * Asks Claude to reorder the open steps of the profile's learning path to suit the person's background, and stores
+     * the new order. If Claude fails or proposes an invalid order, the path keeps its order and the notice says why.
+     */
+    suspend fun reRankPath(profileId: Long): PathReRanking {
+        val path = learningPath(profileId) ?: throw ValidationException("Choose a goal before re-ranking the learning path")
+        if (path.steps.count { it.state == StepState.OPEN } < 2) {
+            throw ValidationException("Re-ranking needs at least two open steps on the learning path")
+        }
+        val result = pathReRanker.reRank(getProfile(profileId), path.goal, path.steps)
+        // The call takes seconds: read again, so a level recorded meanwhile is neither lost nor reordered blindly.
+        val current = learningPath(profileId)
+        return when (result) {
+            is LlmResult.Failed -> path.keptWith(result.failure.reason.replaceFirstChar { it.uppercase() })
+            is LlmResult.Answer if current != path ->
+                (current ?: path).keptWith("The learning path changed while Claude was answering")
+            is LlmResult.Answer -> {
+                profiles.save(getProfile(profileId).copy(path = result.value))
+                PathReRanking(ReRankSource.LLM, learningPathOf(path.goal, result.value))
+            }
+        }
+    }
+
+    private fun LearningPath.keptWith(reason: String) =
+        PathReRanking(ReRankSource.FALLBACK, this, notice = "$reason. The path keeps its order.")
 
     private fun Profile.withStepStates(): Profile = copy(path = path.withStatesFor(this))
 

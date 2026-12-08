@@ -39,7 +39,7 @@ The first command should list the commits for that decision. The second should s
 | Interface (API, CLI, UI, other) | Server-rendered web UI over a JSON API |
 | Coding agent(s) and model(s) | Claude Code, Claude Opus 5.5 |
 | LLM used in the agent feature | Claude Haiku 5.5 (`claude-haiku-5-5`), configurable |
-| Extensions built, if any | Planned: step coach, path re-ranker (agent extras beyond the core) |
+| Extensions built, if any | Path re-ranker (#11); planned: step coach |
 
 ## Decisions
 

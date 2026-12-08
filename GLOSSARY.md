@@ -85,6 +85,10 @@ _Avoid_: Finished, complete
 A recalculation of the learning path after the goal or a gap override changes, reported as steps kept, added and dropped.
 _Avoid_: Reset, regeneration
 
+**Re-rank**:
+Claude's reordering of the open steps of a learning path to suit the person's background; applied only if it keeps every step and every parent skill before its child, otherwise the order is kept (the fallback).
+_Avoid_: Reorder, reprioritize, shuffle
+
 **Evidence**:
 What a person submits to show they reached a level for a step's skill, such as a link or a description of what they built.
 _Avoid_: Proof, submission

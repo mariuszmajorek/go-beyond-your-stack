@@ -23,7 +23,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.testcontainers.postgresql.PostgreSQLContainer
 
-/** The one end-to-end check: JSON API → LearningService → Postgres (profiles, goal, gaps, gap overrides, learning path, progress), with a "restart" in the middle. */
+/** The one end-to-end check: JSON API → LearningService → Postgres (profiles, goal, gaps, gap overrides, learning path, progress, re-rank), with a "restart" in the middle. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ApiSmokeTest {
     private val postgres = PostgreSQLContainer("postgres:17").apply { start() }
@@ -32,9 +32,18 @@ class ApiSmokeTest {
     @AfterAll
     fun stop() = postgres.stop()
 
+    /** What the scripted Claude answers to a re-rank; every other call fails, as with no API key. */
+    private var reRankAnswer = ""
+    private val llm = GuardedLlm(
+        LlmAdvisor { prompt ->
+            if ("Open steps" in prompt.user) reRankAnswer else throw LlmUnavailableException("No API key in tests")
+        },
+        DEFAULT_LLM_TIMEOUT,
+    )
+
     private fun ApplicationTestBuilder.app(): HttpClient {
         val service = SkillGraph.load().let { graph ->
-            LearningService(PostgresProfileRepository(Db.connect(config)), graph, GoalCatalog.load(graph))
+            LearningService(PostgresProfileRepository(Db.connect(config)), graph, GoalCatalog.load(graph), llm)
         }
         application { module(service) }
         return createClient { install(ContentNegotiation) { json() } }
@@ -154,6 +163,19 @@ class ApiSmokeTest {
             progressed.steps.first() shouldBe Step(skillId = 315, fromLevel = 0, targetLevel = 2, state = StepState.DONE)
             progressed.progress shouldBe Progress(done = 1, total = 4)
             progressed.goalReached shouldBe false
+
+            // Re-rank: a child before its parent (NumPy before Python) is rejected and the order kept; a valid order
+            // moves only the open steps and is stored.
+            reRankAnswer = """{"order": [167, 75, 173]}"""
+            val rejected = client.post("/api/profiles/$id/path/re-rank").body<PathReRanking>()
+            rejected.source shouldBe ReRankSource.FALLBACK
+            rejected.notice shouldNotBe null
+            rejected.path.steps.map { it.skillId } shouldContainExactly listOf(315, 75, 167, 173)
+            reRankAnswer = """{"order": [75, 173, 167]}"""
+            client.post("/api/profiles/$id/path/re-rank").body<PathReRanking>().source shouldBe ReRankSource.LLM
+            client.get("/api/profiles/$id/path").body<LearningPath>().steps.map { it.skillId } shouldContainExactly
+                listOf(315, 75, 173, 167)
+
             client.put("/api/profiles/$id/path/steps/14/level") {
                 contentType(ContentType.Application.Json); setBody(mapOf("level" to 2))
             }.status shouldBe HttpStatusCode.BadRequest
