@@ -54,25 +54,27 @@ class LearningService(private val profiles: ProfileRepository, val graph: SkillG
         if (targetLevel !in TARGET_LEVELS) {
             throw ValidationException("Target level must be between ${TARGET_LEVELS.first} and ${TARGET_LEVELS.last}, got $targetLevel")
         }
-        return override(profileId, GapOverride.Added(skillId, targetLevel))
+        return replaceGapOverride(profileId, GapOverride.Added(skillId, targetLevel))
     }
 
     /** Takes [skillId] out of the gaps, replacing any earlier override for it. */
     fun removeGap(profileId: Long, skillId: Int): Profile {
         requireInGraph(skillId)
-        return override(profileId, GapOverride.Removed(skillId))
+        return replaceGapOverride(profileId, GapOverride.Removed(skillId))
     }
 
-    /** Drops the profile's override for [skillId], if any, so the goal decides again. */
+    /**
+     * Drops the profile's override for [skillId], if any, so the goal decides again. Not checked against the skill
+     * graph, so an override for a skill the graph has since lost can still be undone.
+     */
     fun undoGapOverride(profileId: Long, skillId: Int): Profile {
-        requireInGraph(skillId)
         val profile = getProfile(profileId)
         return profile.copy(gapOverrides = profile.gapOverrides.filterNot { it.skillId == skillId }).also(profiles::save)
     }
 
-    private fun override(profileId: Long, override: GapOverride): Profile {
+    private fun replaceGapOverride(profileId: Long, gapOverride: GapOverride): Profile {
         val profile = getProfile(profileId)
-        val overrides = profile.gapOverrides.filterNot { it.skillId == override.skillId } + override
+        val overrides = profile.gapOverrides.filterNot { it.skillId == gapOverride.skillId } + gapOverride
         return profile.copy(gapOverrides = overrides).also(profiles::save)
     }
 

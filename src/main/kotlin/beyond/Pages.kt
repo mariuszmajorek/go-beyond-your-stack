@@ -96,8 +96,7 @@ fun Route.pageRoutes(service: LearningService) {
         val id = call.profileId()
         val form = call.receiveParameters()
         call.formAction("/profiles/$id") {
-            val skillId = form["skillId"]?.toIntOrNull() ?: invalid("Pick a skill from the skill graph")
-            service.setSkill(id, skillId, form.int("level"), form.int("years"))
+            service.setSkill(id, form.skillId(), form.int("level"), form.int("years"))
             "/profiles/$id"
         }
     }
@@ -120,8 +119,7 @@ fun Route.pageRoutes(service: LearningService) {
         val id = call.profileId()
         val form = call.receiveParameters()
         call.formAction("/profiles/$id") {
-            val skillId = form["skillId"]?.toIntOrNull() ?: invalid("Pick a skill from the skill graph")
-            service.addGap(id, skillId, form.int("targetLevel", label = "Target level"))
+            service.addGap(id, form.skillId(), form.int("targetLevel", label = "Target level"))
             "/profiles/$id"
         }
     }
@@ -155,6 +153,8 @@ private fun invalid(message: String): Nothing = throw ValidationException(messag
 
 private fun Parameters.int(name: String, label: String = name.replaceFirstChar { it.uppercase() }): Int =
     this[name]?.trim()?.toIntOrNull() ?: invalid("$label must be a number")
+
+private fun Parameters.skillId(): Int = this["skillId"]?.toIntOrNull() ?: invalid("Pick a skill from the skill graph")
 
 private fun RoutingCall.error(): String? = request.queryParameters["error"]
 
@@ -228,27 +228,18 @@ private fun FlowContent.gapAnalysisSection(graph: SkillGraph, profile: Profile, 
         strong { +analysis.goal.name }; +" (${analysis.goal.kind.label}) · "
         a("/profiles/${profile.id}/goals") { +"Change goal" }
     }
-    val overridden = profile.gapOverrides.map { it.skillId }.toSet()
-    fun table(heading: String, skills: List<RequiredSkill>, ifEmpty: String, canRemove: Boolean) =
-        requiredSkillTable(graph, profile.id, overridden, heading, skills, ifEmpty, canRemove)
-    table("Gaps", analysis.gaps, ifEmpty = "No gaps: every required skill is at its target level.", canRemove = true)
-    table("Met", analysis.met, ifEmpty = "None yet.", canRemove = false)
-    if (analysis.removed.isNotEmpty()) table("Removed by you", analysis.removed, ifEmpty = "", canRemove = false)
+    requiredSkillTable(graph, profile, "Gaps", analysis.gaps, ifEmpty = "No gaps: every required skill is at its target level.", canRemove = true)
+    requiredSkillTable(graph, profile, "Met", analysis.met, ifEmpty = "None yet.", canRemove = false)
+    if (analysis.removed.isNotEmpty()) {
+        requiredSkillTable(graph, profile, "Removed by you", analysis.removed, ifEmpty = "", canRemove = false)
+    }
 
-    val shownIds = (analysis.gaps + analysis.met + analysis.removed).map { it.skillId }.toSet()
-    val dormant = profile.gapOverrides.filterIsInstance<GapOverride.Removed>().filterNot { it.skillId in shownIds }
+    val shown = (analysis.gaps + analysis.met + analysis.removed).map { it.skillId }.toSet()
+    val dormant = profile.removedSkillIds - shown
     if (dormant.isNotEmpty()) {
         p { +"Also removed, applying if a later goal requires them:" }
         ul {
-            for (override in dormant) {
-                li {
-                    +graph.label(override.skillId); +" "
-                    form("/profiles/${profile.id}/gap-overrides/${override.skillId}/undo", method = FormMethod.post) {
-                        style = "display:inline"
-                        button { +"Undo" }
-                    }
-                }
-            }
+            for (skillId in dormant) li { +graph.label(skillId); +" "; undoButton(profile.id, skillId) }
         }
     }
 
@@ -264,11 +255,10 @@ private fun FlowContent.gapAnalysisSection(graph: SkillGraph, profile: Profile, 
     }
 }
 
-/** Required skills in a table; a row the person overrode offers Undo, and with [canRemove] the others offer Remove. */
+/** Required skills in a table; a row the person overrode offers Undo, and with [canRemove] every row offers Remove. */
 private fun FlowContent.requiredSkillTable(
     graph: SkillGraph,
-    profileId: Long,
-    overridden: Set<Int>,
+    profile: Profile,
     heading: String,
     skills: List<RequiredSkill>,
     ifEmpty: String,
@@ -282,25 +272,31 @@ private fun FlowContent.requiredSkillTable(
     table {
         thead { tr { th { +"Skill" }; th { +"Current level" }; th { +"Target level" }; th { } } }
         for (skill in skills) {
+            val overridden = profile.hasGapOverride(skill.skillId)
             tr {
-                td { +graph.label(skill.skillId); if (skill.skillId in overridden) { +" "; span("kind") { +"overridden" } } }
+                td { +graph.label(skill.skillId); if (overridden) { +" "; span("kind") { +"overridden" } } }
                 td { +LEVEL_NAMES[skill.currentLevel] }
                 td { +LEVEL_NAMES[skill.targetLevel] }
                 td {
-                    if (skill.skillId in overridden) {
-                        form("/profiles/$profileId/gap-overrides/${skill.skillId}/undo", method = FormMethod.post) {
-                            button { +"Undo" }
-                        }
-                    } else if (canRemove) {
-                        form("/profiles/$profileId/removed-gaps/${skill.skillId}", method = FormMethod.post) {
+                    if (canRemove) {
+                        form("/profiles/${profile.id}/removed-gaps/${skill.skillId}", method = FormMethod.post) {
+                            style = "display:inline"
                             button { +"Remove" }
                         }
                     }
+                    if (overridden) undoButton(profile.id, skill.skillId)
                 }
             }
         }
     }
 }
+
+/** Undoes the profile's gap override for one skill, so the goal decides again. */
+private fun FlowContent.undoButton(profileId: Long, skillId: Int) =
+    form("/profiles/$profileId/gap-overrides/$skillId/undo", method = FormMethod.post) {
+        style = "display:inline"
+        button { +"Undo" }
+    }
 
 private fun HTML.goalPickerPage(graph: SkillGraph, catalog: GoalCatalog, profile: Profile, error: String?) =
     page("Choose a goal", error) {

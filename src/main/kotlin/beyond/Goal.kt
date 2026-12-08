@@ -32,7 +32,7 @@ data class GapAnalysis(
     val goal: Goal,
     val gaps: List<RequiredSkill>,
     val met: List<RequiredSkill>,
-    val removed: List<RequiredSkill> = emptyList(),
+    val removed: List<RequiredSkill>,
 )
 
 /**
@@ -41,12 +41,10 @@ data class GapAnalysis(
  * is set aside in [GapAnalysis.removed].
  */
 fun analyzeGaps(profile: Profile, goal: Goal): GapAnalysis {
-    val targets = linkedMapOf<Int, Int>()
-    goal.requirements.forEach { targets[it.skillId] = it.targetLevel }
-    profile.gapOverrides.filterIsInstance<GapOverride.Added>().forEach { targets[it.skillId] = it.targetLevel }
+    val targets = goal.requirements.associate { it.skillId to it.targetLevel } +
+        profile.addedGaps.associate { it.skillId to it.targetLevel }
     val required = targets.map { (skillId, target) -> RequiredSkill(skillId, profile.levelOf(skillId), target) }
-    val removedIds = profile.gapOverrides.filterIsInstance<GapOverride.Removed>().map { it.skillId }.toSet()
-    val (removed, kept) = required.partition { it.skillId in removedIds }
+    val (removed, kept) = required.partition { it.skillId in profile.removedSkillIds }
     val (gaps, met) = kept.partition { it.isGap }
     return GapAnalysis(goal, gaps, met, removed)
 }

@@ -120,4 +120,19 @@ class GapOverridesTest {
         )
         analysis.removed shouldContainExactly listOf(RequiredSkill(skillId = 13, currentLevel = 0, targetLevel = 3))
     }
+
+    @Test
+    fun `overrides still apply when a level change recalculates the gaps`() {
+        val profile = service.createProfile("Backend dev")
+        service.chooseGoal(profile.id, "go-backend")
+        service.addGap(profile.id, skillId = 13, targetLevel = 2)
+        service.removeGap(profile.id, skillId = 14)
+
+        service.setSkill(profile.id, skillId = 13, level = 2, years = 1)
+
+        val analysis = service.gapAnalysis(profile.id)!!
+        analysis.gaps shouldContainExactly listOf(RequiredSkill(skillId = 52, currentLevel = 0, targetLevel = 3))
+        analysis.met shouldContainExactly listOf(RequiredSkill(skillId = 13, currentLevel = 2, targetLevel = 2))
+        analysis.removed shouldContainExactly listOf(RequiredSkill(skillId = 14, currentLevel = 0, targetLevel = 3))
+    }
 }

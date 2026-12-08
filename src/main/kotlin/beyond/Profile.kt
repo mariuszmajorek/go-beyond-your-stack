@@ -19,6 +19,14 @@ data class Profile(
 ) {
     /** The profile's level for a skill; [MIN_LEVEL] (None) when the profile doesn't have it. */
     fun levelOf(skillId: Int): Int = skills.firstOrNull { it.skillId == skillId }?.level ?: MIN_LEVEL
+
+    /** Skills the person added as gaps, with the target level each should reach. */
+    val addedGaps: List<GapOverride.Added> get() = gapOverrides.filterIsInstance<GapOverride.Added>()
+
+    /** Skills the person took out of their gaps. */
+    val removedSkillIds: Set<Int> get() = gapOverrides.filterIsInstance<GapOverride.Removed>().mapTo(mutableSetOf()) { it.skillId }
+
+    fun hasGapOverride(skillId: Int): Boolean = gapOverrides.any { it.skillId == skillId }
 }
 
 /** A person's manual decision about one skill's place in their gaps. */
