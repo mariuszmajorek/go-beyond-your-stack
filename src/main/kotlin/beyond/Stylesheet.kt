@@ -83,6 +83,11 @@ main > * + h2 { margin-top: 1.5rem; }
 input, select, textarea, button, .button { font: inherit; color: var(--text);
   border: 1px solid var(--control-border); border-radius: var(--radius); max-width: 100%; }
 input, select, textarea { background: var(--card); padding: .45rem .7rem; min-height: 2.5rem; }
+select:not([multiple]) { appearance: none; -webkit-appearance: none; padding-right: 2.25rem;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 1.15rem) 55%, calc(100% - .85rem) 55%;
+  background-size: .3rem .3rem; background-repeat: no-repeat; }
 ::placeholder { color: var(--muted); opacity: 1; }
 input[type=number] { width: 6rem; }
 input[type=checkbox] { width: 1.125rem; height: 1.125rem; min-height: 0; accent-color: var(--primary); }
