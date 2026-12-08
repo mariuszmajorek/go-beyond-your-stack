@@ -1,0 +1,14 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: beyond
+      POSTGRES_USER: beyond
+      # Local demo database only: no password is stored anywhere; connections from the host are trusted.
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "127.0.0.1:54399:5432"
+    volumes:
+      - beyond-db:/var/lib/postgresql/data
+volumes:
+  beyond-db:

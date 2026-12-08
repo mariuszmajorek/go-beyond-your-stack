@@ -1,0 +1,43 @@
+package beyond
+
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.request.receive
+import io.ktor.server.response.respond
+import io.ktor.server.routing.Route
+import io.ktor.server.routing.delete
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.put
+import io.ktor.server.routing.route
+import kotlinx.serialization.Serializable
+
+@Serializable data class CreateProfileRequest(val name: String)
+@Serializable data class TotalYearsRequest(val totalYears: Int?)
+@Serializable data class SkillRequest(val level: Int, val years: Int)
+
+/** JSON API: the same profile operations as the HTML pages. */
+fun Route.apiRoutes(service: LearningService) = route("/api") {
+    get("/skills") { call.respond(service.graph.skills) }
+
+    route("/profiles") {
+        get { call.respond(service.listProfiles()) }
+        post {
+            val request = call.receive<CreateProfileRequest>()
+            call.respond(HttpStatusCode.Created, service.createProfile(request.name))
+        }
+        route("/{id}") {
+            get { call.respond(service.getProfile(call.profileId())) }
+            put("/total-years") {
+                val request = call.receive<TotalYearsRequest>()
+                call.respond(service.setTotalYears(call.profileId(), request.totalYears))
+            }
+            put("/skills/{skillId}") {
+                val request = call.receive<SkillRequest>()
+                call.respond(service.setSkill(call.profileId(), call.skillId(), request.level, request.years))
+            }
+            delete("/skills/{skillId}") {
+                call.respond(service.removeSkill(call.profileId(), call.skillId()))
+            }
+        }
+    }
+}

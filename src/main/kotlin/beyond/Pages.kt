@@ -1,0 +1,225 @@
+package beyond
+
+import io.ktor.http.encodeURLParameter
+import io.ktor.server.html.respondHtml
+import io.ktor.server.request.receiveParameters
+import io.ktor.server.response.respondRedirect
+import io.ktor.server.routing.Route
+import io.ktor.server.routing.RoutingCall
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import kotlinx.html.FlowContent
+import kotlinx.html.FormMethod
+import kotlinx.html.HTML
+import kotlinx.html.InputType
+import kotlinx.html.a
+import kotlinx.html.body
+import kotlinx.html.button
+import kotlinx.html.form
+import kotlinx.html.h1
+import kotlinx.html.h2
+import kotlinx.html.head
+import kotlinx.html.input
+import kotlinx.html.label
+import kotlinx.html.li
+import kotlinx.html.main
+import kotlinx.html.meta
+import kotlinx.html.optGroup
+import kotlinx.html.option
+import kotlinx.html.p
+import kotlinx.html.select
+import kotlinx.html.style
+import kotlinx.html.table
+import kotlinx.html.td
+import kotlinx.html.th
+import kotlinx.html.thead
+import kotlinx.html.title
+import kotlinx.html.tr
+import kotlinx.html.ul
+import kotlinx.html.unsafe
+
+/** Human-readable meaning of each level, shown wherever a level is picked. */
+val LEVEL_NAMES = listOf("0 – none", "1 – aware", "2 – working", "3 – proficient", "4 – expert")
+
+/** Server-rendered pages. Forms post back and redirect (POST/redirect/GET); errors come back as ?error=. */
+fun Route.pageRoutes(service: LearningService) {
+    get("/") {
+        call.respondHtml {
+            page("Profiles", call.error()) {
+                h1 { +"Pick a profile" }
+                ul {
+                    for (profile in service.listProfiles()) {
+                        li { a("/profiles/${profile.id}") { +profile.name } }
+                    }
+                }
+                h2 { +"Or create one" }
+                form("/profiles", method = FormMethod.post) {
+                    input(InputType.text, name = "name") { placeholder = "Your name or role"; required = true }
+                    button { +"Create profile" }
+                }
+            }
+        }
+    }
+
+    post("/profiles") {
+        val name = call.receiveParameters()["name"].orEmpty()
+        call.formAction("/") { "/profiles/${service.createProfile(name).id}" }
+    }
+
+    get("/profiles/{id}") {
+        val profile = service.getProfile(call.profileId())
+        call.respondHtml { profilePage(service.graph, profile, call.error()) }
+    }
+
+    post("/profiles/{id}/total-years") {
+        val id = call.profileId()
+        val raw = call.receiveParameters()["totalYears"].orEmpty().trim()
+        call.formAction("/profiles/$id") {
+            service.setTotalYears(id, if (raw.isEmpty()) null else raw.toIntOrNull() ?: invalid("Total years must be a number"))
+            "/profiles/$id"
+        }
+    }
+
+    post("/profiles/{id}/skills") {
+        val id = call.profileId()
+        val form = call.receiveParameters()
+        call.formAction("/profiles/$id") {
+            val skillId = form["skillId"]?.toIntOrNull() ?: invalid("Pick a skill from the skill graph")
+            service.setSkill(id, skillId, form.int("level"), form.int("years"))
+            "/profiles/$id"
+        }
+    }
+
+    post("/profiles/{id}/skills/{skillId}/delete") {
+        val id = call.profileId()
+        service.removeSkill(id, call.skillId())
+        call.respondRedirect("/profiles/$id")
+    }
+}
+
+private fun invalid(message: String): Nothing = throw ValidationException(message)
+
+private fun io.ktor.http.Parameters.int(name: String): Int =
+    this[name]?.trim()?.toIntOrNull() ?: invalid("${name.replaceFirstChar { it.uppercase() }} must be a number")
+
+private fun RoutingCall.error(): String? = request.queryParameters["error"]
+
+/** Runs a form action; on success redirects to the returned path, on a validation error back to [onError]. */
+private suspend fun RoutingCall.formAction(onError: String, action: () -> String) {
+    val target = try {
+        action()
+    } catch (e: ValidationException) {
+        "$onError?error=${e.message.orEmpty().encodeURLParameter()}"
+    }
+    respondRedirect(target)
+}
+
+private fun HTML.profilePage(graph: SkillGraph, profile: Profile, error: String?) = page(profile.name, error) {
+    p { a("/") { +"← All profiles" } }
+    h1 { +profile.name }
+
+    form("/profiles/${profile.id}/total-years", method = FormMethod.post) {
+        label { +"Total years of experience " }
+        input(InputType.number, name = "totalYears") {
+            min = "0"; value = profile.totalYears?.toString().orEmpty()
+        }
+        button { +"Save" }
+    }
+
+    h2 { +"Skills" }
+    if (profile.skills.isEmpty()) p { +"No skills yet: add one below." }
+    else table {
+        thead { tr { th { +"Skill" }; th { +"Level" }; th { +"Years" }; th { } } }
+        for (skill in profile.skills.sortedBy { graph[it.skillId]?.name }) {
+            tr {
+                td { +graph.label(skill.skillId) }
+                td {
+                    form("/profiles/${profile.id}/skills", method = FormMethod.post) {
+                        attributes["id"] = "edit-${skill.skillId}"
+                        input(InputType.hidden, name = "skillId") { value = skill.skillId.toString() }
+                    }
+                    levelSelect(skill.level, formId = "edit-${skill.skillId}")
+                }
+                td {
+                    input(InputType.number, name = "years") {
+                        attributes["form"] = "edit-${skill.skillId}"; min = "0"; value = skill.years.toString()
+                    }
+                }
+                td {
+                    button { attributes["form"] = "edit-${skill.skillId}"; +"Save" }
+                    form("/profiles/${profile.id}/skills/${skill.skillId}/delete", method = FormMethod.post) {
+                        style = "display:inline"
+                        button { +"Remove" }
+                    }
+                }
+            }
+        }
+    }
+
+    h2 { +"Add a skill" }
+    form("/profiles/${profile.id}/skills", method = FormMethod.post) {
+        select {
+            name = "skillId"; required = true
+            option { value = ""; +"Choose a skill…" }
+            for ((root, members) in graph.byRoot()) {
+                optGroup(root.name) {
+                    for ((skill, depth) in members) {
+                        option { value = skill.id.toString(); +("  ".repeat(depth) + skill.name) }
+                    }
+                }
+            }
+        }
+        levelSelect(2)
+        input(InputType.number, name = "years") { min = "0"; value = "1"; placeholder = "Years" }
+        button { +"Add" }
+    }
+}
+
+private fun FlowContent.levelSelect(selected: Int, formId: String? = null) = select {
+    name = "level"
+    formId?.let { attributes["form"] = it }
+    LEVEL_NAMES.forEachIndexed { level, label ->
+        option { value = level.toString(); this.selected = level == selected; +label }
+    }
+}
+
+private fun SkillGraph.label(skillId: Int): String {
+    val skill = this[skillId] ?: return "Unknown skill $skillId"
+    val parent = skill.parentId?.let { this[it] }
+    return if (parent == null) skill.name else "${skill.name} (${parent.name})"
+}
+
+/** Skills grouped under their top-level parent, each with its depth below that parent, for browsing. */
+private fun SkillGraph.byRoot(): List<Pair<Skill, List<Pair<Skill, Int>>>> {
+    val children = skills.groupBy { it.parentId }
+    fun walk(skill: Skill, depth: Int): List<Pair<Skill, Int>> =
+        listOf(skill to depth) + children[skill.id].orEmpty().sortedBy { it.name }.flatMap { walk(it, depth + 1) }
+    return skills.filter { it.parentId == null || this[it.parentId] == null }
+        .sortedBy { it.name }
+        .map { root -> root to walk(root, 0) }
+}
+
+private fun HTML.page(heading: String, error: String?, content: FlowContent.() -> Unit) {
+    head {
+        meta(charset = "utf-8")
+        title { +"$heading · Go beyond your stack" }
+        style {
+            unsafe {
+                +"""
+                body { font-family: system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; color: #1d1d1f; }
+                table { border-collapse: collapse; width: 100%; margin-bottom: 1rem; }
+                th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #ddd; }
+                input[type=number] { width: 5rem; }
+                form { margin: .25rem 0; }
+                .error { background: #fde8e8; border: 1px solid #f5a3a3; padding: .5rem .75rem; border-radius: 4px; }
+                """.trimIndent()
+            }
+        }
+    }
+    body {
+        main {
+            if (error != null) p("error") { +error }
+            content()
+        }
+    }
+}
