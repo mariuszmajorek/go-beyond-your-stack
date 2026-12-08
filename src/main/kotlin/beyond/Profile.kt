@@ -13,7 +13,10 @@ data class Profile(
     val skills: List<ProfileSkill> = emptyList(),
     /** The catalog goal the person is working towards; one at a time. */
     val goalId: String? = null,
-)
+) {
+    /** The profile's level for a skill; [MIN_LEVEL] (None) when the profile doesn't have it. */
+    fun levelOf(skillId: Int): Int = skills.firstOrNull { it.skillId == skillId }?.level ?: MIN_LEVEL
+}
 
 /** Port: where profiles are stored. */
 interface ProfileRepository {

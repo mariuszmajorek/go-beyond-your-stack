@@ -46,6 +46,13 @@ import kotlinx.html.unsafe
 /** Human-readable meaning of each level, shown wherever a level is picked. */
 val LEVEL_NAMES = listOf("0 – None", "1 – Beginner", "2 – Intermediate", "3 – Advanced", "4 – Expert")
 
+private val GoalKind.label: String
+    get() = when (this) {
+        GoalKind.ROLE -> "Role"
+        GoalKind.PROJECT -> "Project"
+        GoalKind.NEW_STACK -> "New stack"
+    }
+
 /** Server-rendered pages. Forms post back and redirect (POST/redirect/GET); errors come back as ?error=. */
 fun Route.pageRoutes(service: LearningService) {
     get("/") {
@@ -205,21 +212,24 @@ private fun FlowContent.gapAnalysisSection(graph: SkillGraph, profile: Profile, 
         strong { +analysis.goal.name }; +" (${analysis.goal.kind.label}) · "
         a("/profiles/${profile.id}/goals") { +"Change goal" }
     }
-    h3 { +"Gaps (${analysis.gaps.size})" }
-    if (analysis.gaps.isEmpty()) p { +"No gaps: every required skill is at its target level." }
-    else requiredSkillTable(graph, analysis.gaps)
-    h3 { +"Met (${analysis.met.size})" }
-    if (analysis.met.isEmpty()) p { +"None yet." }
-    else requiredSkillTable(graph, analysis.met)
+    requiredSkillTable(graph, "Gaps", analysis.gaps, ifEmpty = "No gaps: every required skill is at its target level.")
+    requiredSkillTable(graph, "Met", analysis.met, ifEmpty = "None yet.")
 }
 
-private fun FlowContent.requiredSkillTable(graph: SkillGraph, skills: List<RequiredSkill>) = table {
-    thead { tr { th { +"Skill" }; th { +"Current level" }; th { +"Target level" } } }
-    for (skill in skills) {
-        tr {
-            td { +graph.label(skill.skillId) }
-            td { +LEVEL_NAMES[skill.currentLevel] }
-            td { +LEVEL_NAMES[skill.targetLevel] }
+private fun FlowContent.requiredSkillTable(graph: SkillGraph, heading: String, skills: List<RequiredSkill>, ifEmpty: String) {
+    h3 { +"$heading (${skills.size})" }
+    if (skills.isEmpty()) {
+        p { +ifEmpty }
+        return
+    }
+    table {
+        thead { tr { th { +"Skill" }; th { +"Current level" }; th { +"Target level" } } }
+        for (skill in skills) {
+            tr {
+                td { +graph.label(skill.skillId) }
+                td { +LEVEL_NAMES[skill.currentLevel] }
+                td { +LEVEL_NAMES[skill.targetLevel] }
+            }
         }
     }
 }

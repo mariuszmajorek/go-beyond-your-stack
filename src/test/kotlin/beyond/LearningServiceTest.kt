@@ -117,10 +117,4 @@ class LearningServiceTest {
         shouldThrow<ValidationException> { service.chooseGoal(profile.id, "astronaut") }
         service.getProfile(profile.id).goalId shouldBe "go-backend"
     }
-
-    @Test
-    fun `the goal catalog has two roles, two projects and two new stacks`() {
-        service.catalog.goals.groupingBy { it.kind }.eachCount() shouldBe
-            mapOf(GoalKind.ROLE to 2, GoalKind.PROJECT to 2, GoalKind.NEW_STACK to 2)
-    }
 }

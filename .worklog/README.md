@@ -88,7 +88,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** ~6 curated goals (2 roles, 2 projects, 2 new stacks) listing graph skill IDs and target levels; the LLM maps free-text goals onto graph IDs and falls back to the nearest catalog goal.
 - **Why:** gap analysis stays deterministic and grounded in the graph even when the LLM fails. Trade-off: catalog curation is manual. See `docs/adr/0001-hybrid-goal-catalog.md`.
 - **Agent's role:** agent surfaced that the graph has no goal mapping and proposed the hybrid; I accepted.
-- **Commits:** pending
+- **Commits:** 7fbee25 (goal catalog and gaps, #3), plus its review fixes
 - **Looking back:** to fill in at the end.
 
 ### D5. Levels 0–4 with years; a gap is any skill below its target level
@@ -100,7 +100,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** level 0–4 (None to Expert) and years per skill, total years on the profile. A gap is current level < target level. Manual add/remove are stored as gap overrides that survive recalculation.
 - **Why:** levels make partial knowledge count; overrides cover "additional skills can be added or removed". Trade-off: self-assessed levels are subjective.
 - **Agent's role:** agent proposed; I accepted.
-- **Commits:** pending
+- **Commits:** 7fbee25 (gap rule, #3), plus its review fixes; gap overrides pending (#4)
 - **Looking back:** to fill in at the end.
 
 ### D6. Path order: parent before child, then smallest gaps first

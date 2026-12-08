@@ -6,6 +6,9 @@ class ValidationException(message: String) : RuntimeException(message)
 const val MIN_LEVEL = 0
 const val MAX_LEVEL = 4
 
+/** A goal's target level is at least Beginner: a target of None could never be a gap. */
+val TARGET_LEVELS = MIN_LEVEL + 1..MAX_LEVEL
+
 /** The one entry point for every profile operation, whatever the interface (HTML or JSON). */
 class LearningService(private val profiles: ProfileRepository, val graph: SkillGraph, val catalog: GoalCatalog) {
     fun listProfiles(): List<Profile> = profiles.all()
@@ -49,7 +52,7 @@ class LearningService(private val profiles: ProfileRepository, val graph: SkillG
     fun gapAnalysis(profileId: Long): GapAnalysis? {
         val profile = getProfile(profileId)
         val goal = profile.goalId?.let { catalog[it] } ?: return null
-        return gapAnalysis(profile, goal)
+        return analyzeGaps(profile, goal)
     }
 
     private fun requireInGraph(skillId: Int) {
