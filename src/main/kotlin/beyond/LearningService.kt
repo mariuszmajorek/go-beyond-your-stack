@@ -42,10 +42,12 @@ class LearningService(private val profiles: ProfileRepository, val graph: SkillG
         return profile.copy(skills = profile.skills.filterNot { it.skillId == skillId }).also(profiles::save)
     }
 
-    /** Makes [goalId] the profile's goal, replacing any earlier one. */
+    /** Makes [goalId] the profile's goal, replacing any earlier one, and builds a fresh learning path for it. */
     fun chooseGoal(profileId: Long, goalId: String): Profile {
         val goal = catalog[goalId] ?: throw ValidationException("Goal $goalId is not in the goal catalog")
-        return getProfile(profileId).copy(goalId = goal.id).also(profiles::save)
+        val profile = getProfile(profileId)
+        val path = buildPath(analyzeGaps(profile, goal).gaps, graph)
+        return profile.copy(goalId = goal.id, path = path).also(profiles::save)
     }
 
     /** The profile's gaps and met skills for its goal, or null while it has no goal. */
@@ -53,6 +55,13 @@ class LearningService(private val profiles: ProfileRepository, val graph: SkillG
         val profile = getProfile(profileId)
         val goal = profile.goalId?.let { catalog[it] } ?: return null
         return analyzeGaps(profile, goal)
+    }
+
+    /** The profile's stored learning path with its next step, or null while it has no goal. */
+    fun learningPath(profileId: Long): LearningPath? {
+        val profile = getProfile(profileId)
+        val goal = profile.goalId?.let { catalog[it] } ?: return null
+        return LearningPath(goal, profile.path, profile.path.nextStep())
     }
 
     private fun requireInGraph(skillId: Int) {

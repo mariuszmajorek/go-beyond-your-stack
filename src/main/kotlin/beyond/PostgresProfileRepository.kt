@@ -1,6 +1,5 @@
 package beyond
 
-import org.jetbrains.exposed.v1.jdbc.Query
 import org.jetbrains.exposed.v1.core.ReferenceOption
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
@@ -30,19 +29,37 @@ private object ProfileSkills : Table("profile_skills") {
     override val primaryKey = PrimaryKey(profileId, skillId)
 }
 
+private object PathSteps : Table("path_steps") {
+    val profileId = reference("profile_id", Profiles, onDelete = ReferenceOption.CASCADE)
+    val skillId = integer("skill_id")
+    val fromLevel = short("from_level")
+    val targetLevel = short("target_level")
+    val state = text("state")
+    val position = integer("position")
+    override val primaryKey = PrimaryKey(profileId, skillId)
+}
+
 /** Postgres adapter for the ProfileRepository port. The schema is owned by Flyway migrations. */
 class PostgresProfileRepository(private val db: Database) : ProfileRepository {
     override fun all(): List<Profile> = transaction(db) {
-        val skillsByProfile = ProfileSkills.selectAll().inOrder()
+        val skillsByProfile = ProfileSkills.selectAll().orderBy(ProfileSkills.position to SortOrder.ASC)
             .groupBy({ it[ProfileSkills.profileId].value }, ::toSkill)
+        val stepsByProfile = PathSteps.selectAll().orderBy(PathSteps.position to SortOrder.ASC)
+            .groupBy({ it[PathSteps.profileId].value }, ::toStep)
         Profiles.selectAll().orderBy(Profiles.id to SortOrder.ASC).map { row ->
-            row.toProfile(skillsByProfile[row[Profiles.id].value].orEmpty())
+            val id = row[Profiles.id].value
+            row.toProfile(skillsByProfile[id].orEmpty(), stepsByProfile[id].orEmpty())
         }
     }
 
     override fun find(id: Long): Profile? = transaction(db) {
         val row = Profiles.selectAll().where { Profiles.id eq id }.singleOrNull() ?: return@transaction null
-        row.toProfile(ProfileSkills.selectAll().where { ProfileSkills.profileId eq id }.inOrder().map(::toSkill))
+        row.toProfile(
+            skills = ProfileSkills.selectAll().where { ProfileSkills.profileId eq id }
+                .orderBy(ProfileSkills.position to SortOrder.ASC).map(::toSkill),
+            path = PathSteps.selectAll().where { PathSteps.profileId eq id }
+                .orderBy(PathSteps.position to SortOrder.ASC).map(::toStep),
+        )
     }
 
     override fun create(name: String): Profile = transaction(db) {
@@ -65,14 +82,28 @@ class PostgresProfileRepository(private val db: Database) : ProfileRepository {
                 this[ProfileSkills.years] = skill.years
                 this[ProfileSkills.position] = index
             }
+            PathSteps.deleteWhere { PathSteps.profileId eq profile.id }
+            PathSteps.batchInsert(profile.path.withIndex()) { (index, step) ->
+                this[PathSteps.profileId] = profile.id
+                this[PathSteps.skillId] = step.skillId
+                this[PathSteps.fromLevel] = step.fromLevel.toShort()
+                this[PathSteps.targetLevel] = step.targetLevel.toShort()
+                this[PathSteps.state] = step.state.name.lowercase()
+                this[PathSteps.position] = index
+            }
         }
     }
 
-    private fun Query.inOrder() = orderBy(ProfileSkills.position to SortOrder.ASC)
-
-    private fun ResultRow.toProfile(skills: List<ProfileSkill>) =
-        Profile(this[Profiles.id].value, this[Profiles.name], this[Profiles.totalYears], skills, this[Profiles.goalId])
+    private fun ResultRow.toProfile(skills: List<ProfileSkill>, path: List<Step>) =
+        Profile(this[Profiles.id].value, this[Profiles.name], this[Profiles.totalYears], skills, this[Profiles.goalId], path)
 
     private fun toSkill(row: ResultRow) =
         ProfileSkill(row[ProfileSkills.skillId], row[ProfileSkills.level].toInt(), row[ProfileSkills.years])
+
+    private fun toStep(row: ResultRow) = Step(
+        row[PathSteps.skillId],
+        row[PathSteps.fromLevel].toInt(),
+        row[PathSteps.targetLevel].toInt(),
+        StepState.valueOf(row[PathSteps.state].uppercase()),
+    )
 }

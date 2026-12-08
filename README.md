@@ -49,7 +49,7 @@ export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock
 
 ## JSON API
 
-Every operation the pages offer is also available as JSON. Errors come back as `{"error": "..."}`, with status 400 for invalid input and 404 for a missing profile (or for gaps on a profile with no goal yet).
+Every operation the pages offer is also available as JSON. Errors come back as `{"error": "..."}`, with status 400 for invalid input and 404 for a missing profile (or for gaps or a path on a profile with no goal yet).
 
 | Method and path | Body | Does |
 |---|---|---|
@@ -63,6 +63,9 @@ Every operation the pages offer is also available as JSON. Errors come back as `
 | `GET /api/goals` | | The goal catalog: each goal's kind and required skills with target levels |
 | `PUT /api/profiles/{id}/goal` | `{"goalId": "go-backend"}` | Chooses the profile's goal, replacing any earlier one |
 | `GET /api/profiles/{id}/gaps` | | Gap analysis for the profile's goal: `gaps` (below target level) and `met` |
+| `GET /api/profiles/{id}/path` | | The learning path for the profile's goal: ordered `steps` (skill, from level, target level, state) and the `nextStep` |
+
+Choosing a goal builds and stores the learning path: one step per gap, a parent skill before its child (also across a level of the graph that is not a gap), then the smaller level gap first, then by skill name.
 
 The goal catalog ships in `src/main/resources/goals.json`. The app refuses to start if a goal names a skill ID that is not in the skill graph, or a target level outside 1–4.
 
