@@ -15,6 +15,16 @@ class GoalCatalog(val goals: List<Goal>, graph: SkillGraph) {
             require(badTargets.isEmpty()) {
                 "Goal ${goal.id} has target levels outside ${TARGET_LEVELS.first}–${TARGET_LEVELS.last} for skills ${badTargets.joinToString { "${it.skillId}" }}"
             }
+            goal.capstone?.let { capstone ->
+                val rubricIds = capstone.rubric.map { it.skillId }
+                val requiredIds = goal.requirements.map { it.skillId }.toSet()
+                require(rubricIds.isNotEmpty() && rubricIds.distinct() == rubricIds && rubricIds.all { it in requiredIds }) {
+                    "Goal ${goal.id} needs a nonempty capstone rubric with distinct required skills"
+                }
+                require(capstone.title.isNotBlank() && capstone.description.isNotBlank() && capstone.rubric.all { it.criterion.isNotBlank() }) {
+                    "Goal ${goal.id} needs a capstone title, project description, and evidence for each rubric item"
+                }
+            }
         }
     }
 

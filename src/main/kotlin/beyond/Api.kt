@@ -91,6 +91,10 @@ fun Route.apiRoutes(service: LearningService) = route("/api") {
                 val request = call.receive<LevelRequest>()
                 call.respond(service.recordLevel(call.profileId(), call.skillId(), request.level))
             }
+            post("/path/capstone/evidence") {
+                val request = call.receive<EvidenceRequest>()
+                call.respond(HttpStatusCode.Created, service.submitCapstoneEvidence(call.profileId(), request.text))
+            }
             route("/path/steps/{skillId}/evidence") {
                 post {
                     val request = call.receive<EvidenceRequest>()

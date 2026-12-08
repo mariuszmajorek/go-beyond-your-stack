@@ -71,6 +71,8 @@ private object StepEvidence : Table("step_evidence") {
     val notice = text("notice").nullable()
     val accepted = bool("accepted").nullable()
     val selfReportedLevel = short("self_reported_level").nullable()
+    val capstoneGoalId = text("capstone_goal_id").nullable()
+    val capstoneEvidenceId = text("capstone_evidence_id").nullable()
     val position = integer("position")
     override val primaryKey = PrimaryKey(profileId, id)
 }
@@ -191,6 +193,8 @@ class PostgresProfileRepository(private val db: Database) : ProfileRepository {
                 this[StepEvidence.notice] = evidence.notice
                 this[StepEvidence.accepted] = evidence.accepted
                 this[StepEvidence.selfReportedLevel] = evidence.selfReportedLevel?.toShort()
+                this[StepEvidence.capstoneGoalId] = evidence.capstoneEvidence?.goalId
+                this[StepEvidence.capstoneEvidenceId] = evidence.capstoneEvidence?.projectEvidenceId
                 this[StepEvidence.position] = index
             }
         }
@@ -227,6 +231,9 @@ class PostgresProfileRepository(private val db: Database) : ProfileRepository {
         row[StepEvidence.id], row[StepEvidence.skillId], row[StepEvidence.evidenceText],
         row[StepEvidence.proposedLevel]?.toInt(), row[StepEvidence.reason], row[StepEvidence.notice],
         row[StepEvidence.accepted], row[StepEvidence.selfReportedLevel]?.toInt(),
+        capstoneEvidence = row[StepEvidence.capstoneGoalId]?.let {
+            CapstoneEvidenceRef(it, checkNotNull(row[StepEvidence.capstoneEvidenceId]))
+        },
     )
 
     private fun toOverride(row: ResultRow): GapOverride {
