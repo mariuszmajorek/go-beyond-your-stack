@@ -29,7 +29,7 @@ data class GoalInterpretation(
 class GoalInterpreter(private val llm: GuardedLlm, private val graph: SkillGraph, private val catalog: GoalCatalog) {
     suspend fun interpret(text: String): GoalInterpretation {
         val result = llm.askJson(prompt(text), ProposedGoal.serializer()) { proposed ->
-            graph.problemsWith(proposed.requirements.map { it.skillId to it.targetLevel }, TARGET_LEVELS) +
+            graph.problemsWithGoal(proposed.requirements) +
                 listOfNotNull("no skills proposed".takeIf { proposed.requirements.isEmpty() })
         }
         return when (result) {
@@ -46,7 +46,7 @@ class GoalInterpreter(private val llm: GuardedLlm, private val graph: SkillGraph
      * The catalog goal sharing the most words with [text], counting the goal's name and its skills' names.
      * Ties, and text sharing no word with any goal, go to the earlier goal in the catalog.
      */
-    fun nearestCatalogGoal(text: String): Goal {
+    private fun nearestCatalogGoal(text: String): Goal {
         val wanted = words(text)
         return catalog.goals.maxBy { goal ->
             val vocabulary = words(goal.name) + goal.requirements.flatMap { words(graph[it.skillId]?.name.orEmpty()) }
@@ -83,6 +83,10 @@ fun freeTextGoal(name: String, requirements: List<Requirement>) =
     Goal(id = FREE_TEXT_GOAL_ID, name = name, kind = GoalKind.FREE_TEXT, requirements = requirements)
 
 const val FREE_TEXT_GOAL_ID = "free-text"
+
+/** Problems that keep [requirements] from being a goal: unknown skills, target levels outside 1–4, repeats. */
+fun SkillGraph.problemsWithGoal(requirements: List<Requirement>): List<String> =
+    problemsWith(requirements.map { SkillLevel(it.skillId, it.targetLevel) }, TARGET_LEVELS)
 
 private val wordPattern = Regex("[\\p{L}\\p{N}+#.]+")
 private val fillerWords = setOf("a", "an", "the", "to", "in", "of", "and", "for", "on", "with", "i", "my", "want", "be", "become", "learn", "build", "using")

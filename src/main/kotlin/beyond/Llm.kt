@@ -3,7 +3,6 @@ package beyond
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.KSerializer
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 import kotlin.time.Duration
@@ -60,14 +59,16 @@ class GuardedLlm(private val advisor: LlmAdvisor, private val timeout: Duration)
             throw e
         } catch (e: LlmUnavailableException) {
             return failed(LlmFailureKind.UNAVAILABLE, e.message.orEmpty())
+        } catch (e: LlmCallException) {
+            return failed(LlmFailureKind.API_ERROR, e.message.orEmpty())
         } catch (e: Exception) {
-            return failed(LlmFailureKind.API_ERROR, "the call to Claude failed: ${e.message}")
+            // An unexpected exception's message isn't ours to show; the log has the kind.
+            log.warn("Unexpected exception from the LLM adapter: {}", e.javaClass.name)
+            return failed(LlmFailureKind.API_ERROR, "the call to Claude failed unexpectedly")
         }
         val value = try {
             strictJson.decodeFromString(shape, reply.withoutCodeFence())
-        } catch (e: SerializationException) {
-            return failed(LlmFailureKind.MALFORMED_OUTPUT, "Claude's answer was not in the expected JSON shape")
-        } catch (e: IllegalArgumentException) {
+        } catch (e: IllegalArgumentException) { // SerializationException included
             return failed(LlmFailureKind.MALFORMED_OUTPUT, "Claude's answer was not in the expected JSON shape")
         }
         val problems = check(value)
@@ -86,14 +87,17 @@ class GuardedLlm(private val advisor: LlmAdvisor, private val timeout: Duration)
     }
 }
 
-/** Problems with skill/level pairs an LLM proposed: IDs absent from the skill graph, levels outside [levels], repeats. */
-fun SkillGraph.problemsWith(pairs: List<Pair<Int, Int>>, levels: IntRange): List<String> = buildList {
-    val unknown = pairs.map { it.first }.filterNot { it in this@problemsWith }
+/** One level an LLM proposed for one skill, as a target level or as a person's level. */
+data class SkillLevel(val skillId: Int, val level: Int)
+
+/** Problems with skill levels an LLM proposed: IDs absent from the skill graph, levels outside [levels], repeats. */
+fun SkillGraph.problemsWith(proposed: List<SkillLevel>, levels: IntRange): List<String> = buildList {
+    val unknown = proposed.map { it.skillId }.filterNot { it in this@problemsWith }
     if (unknown.isNotEmpty()) add("skill IDs absent from the skill graph: ${unknown.joinToString()}")
-    val badLevels = pairs.filterNot { it.second in levels }
+    val badLevels = proposed.filterNot { it.level in levels }
     if (badLevels.isNotEmpty()) {
-        add("levels outside ${levels.first}–${levels.last}: ${badLevels.joinToString { "${it.second} for skill ${it.first}" }}")
+        add("levels outside ${levels.first}–${levels.last}: ${badLevels.joinToString { "${it.level} for skill ${it.skillId}" }}")
     }
-    val repeated = pairs.groupingBy { it.first }.eachCount().filterValues { it > 1 }.keys
+    val repeated = proposed.groupingBy { it.skillId }.eachCount().filterValues { it > 1 }.keys
     if (repeated.isNotEmpty()) add("skills listed more than once: ${repeated.joinToString()}")
 }

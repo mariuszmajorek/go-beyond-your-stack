@@ -264,6 +264,7 @@ private fun HTML.goalPickerPage(graph: SkillGraph, catalog: GoalCatalog, profile
         p { a("/profiles/${profile.id}") { +"← ${profile.name}" } }
         h1 { +"Choose a goal" }
         p { +"One goal at a time: choosing a goal replaces the current one." }
+        profile.freeTextGoal?.let { goal -> p { +"Current goal, in your own words: "; strong { +goal.name } } }
         section("goal") {
             h2 { +"Describe it in your own words" }
             p { +"Claude maps it onto skills from the skill graph with target levels; you review them before applying." }
@@ -278,11 +279,7 @@ private fun HTML.goalPickerPage(graph: SkillGraph, catalog: GoalCatalog, profile
         for (goal in catalog.goals) {
             section("goal") {
                 h3 { +goal.name; +" "; span("kind") { +goal.kind.label } }
-                ul {
-                    for (requirement in goal.requirements) {
-                        li { +"${graph.label(requirement.skillId)}: ${LEVEL_NAMES[requirement.targetLevel]}" }
-                    }
-                }
+                requirementList(graph, goal)
                 if (goal.id == profile.goalId) p { strong { +"Current goal" } }
                 else form("/profiles/${profile.id}/goal", method = FormMethod.post) {
                     input(InputType.hidden, name = "goalId") { value = goal.id }
@@ -324,11 +321,7 @@ private fun HTML.goalProposalPage(graph: SkillGraph, profile: Profile, interpret
             InterpretationSource.FALLBACK -> {
                 fallbackNotice(interpretation.notice.orEmpty())
                 h2 { +goal.name; +" "; span("kind") { +goal.kind.label } }
-                ul {
-                    for (requirement in goal.requirements) {
-                        li { +"${graph.label(requirement.skillId)}: ${LEVEL_NAMES[requirement.targetLevel]}" }
-                    }
-                }
+                requirementList(graph, goal)
                 form("/profiles/${profile.id}/goal", method = FormMethod.post) {
                     input(InputType.hidden, name = "goalId") { value = goal.id }
                     button { +"Choose this goal" }
@@ -337,6 +330,12 @@ private fun HTML.goalProposalPage(graph: SkillGraph, profile: Profile, interpret
         }
         p { a("/profiles/${profile.id}/goals") { +"Try different words or pick from the catalog" } }
     }
+
+private fun FlowContent.requirementList(graph: SkillGraph, goal: Goal) = ul {
+    for (requirement in goal.requirements) {
+        li { +"${graph.label(requirement.skillId)}: ${LEVEL_NAMES[requirement.targetLevel]}" }
+    }
+}
 
 /** Shown wherever an LLM call failed and a deterministic result stands in; says why. Reused by every LLM feature. */
 fun FlowContent.fallbackNotice(reason: String) = p("notice") {

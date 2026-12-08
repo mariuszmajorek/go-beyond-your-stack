@@ -1,6 +1,5 @@
 package beyond
 
-import kotlin.time.Duration.Companion.seconds
 
 class NotFoundException(message: String) : RuntimeException(message)
 class ValidationException(message: String) : RuntimeException(message)
@@ -16,7 +15,8 @@ class LearningService(
     private val profiles: ProfileRepository,
     val graph: SkillGraph,
     val catalog: GoalCatalog,
-    llm: GuardedLlm = GuardedLlm(FailingLlmAdvisor("No LLM is configured"), 15.seconds),
+    /** Off unless given: tests and tools that don't touch Claude needn't configure it. */
+    llm: GuardedLlm = GuardedLlm(FailingLlmAdvisor("Claude is not configured"), DEFAULT_LLM_TIMEOUT),
 ) {
     private val goalInterpreter = GoalInterpreter(llm, graph, catalog)
 
@@ -65,7 +65,7 @@ class LearningService(
         val trimmed = name.trim()
         if (trimmed.isEmpty()) throw ValidationException("A goal needs a name")
         if (requirements.isEmpty()) throw ValidationException("A goal needs at least one skill")
-        val problems = graph.problemsWith(requirements.map { it.skillId to it.targetLevel }, TARGET_LEVELS)
+        val problems = graph.problemsWithGoal(requirements)
         if (problems.isNotEmpty()) throw ValidationException("This goal can't be applied: ${problems.joinToString("; ")}")
         return getProfile(profileId).copy(goalId = null, freeTextGoal = freeTextGoal(trimmed, requirements)).also(profiles::save)
     }

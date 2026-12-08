@@ -88,7 +88,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** ~6 curated goals (2 roles, 2 projects, 2 new stacks) listing graph skill IDs and target levels; the LLM maps free-text goals onto graph IDs and falls back to the nearest catalog goal.
 - **Why:** gap analysis stays deterministic and grounded in the graph even when the LLM fails. Trade-off: catalog curation is manual. See `docs/adr/0001-hybrid-goal-catalog.md`.
 - **Agent's role:** agent surfaced that the graph has no goal mapping and proposed the hybrid; I accepted.
-- **Commits:** 7fbee25 (goal catalog and gaps, #3), plus its review fixes
+- **Commits:** 7fbee25 (goal catalog and gaps, #3), de0557f (free-text goals with catalog fallback, #8), plus their review fixes
 - **Looking back:** to fill in at the end.
 
 ### D5. Levels 0–4 with years; a gap is any skill below its target level
@@ -148,7 +148,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** `claude-haiku-5-5` (model set by env var) through the official SDK behind a Kotlin interface. Every call: timeout, schema-checked JSON, unknown skill IDs rejected; any failure falls back to the deterministic result with a visible banner. `FAKE_LLM_FAIL=1` forces failure for the demo. API key from env only, never stored.
 - **Why:** Haiku keeps page loads fast on camera. Trade-off: shallower evidence verdicts; the model can be switched without code changes.
 - **Agent's role:** agent recommended Sonnet; I chose Haiku. Fallback design proposed by the agent and accepted.
-- **Commits:** pending
+- **Commits:** de0557f (LLM layer and goal interpreter, #8), plus its review fixes
 - **Looking back:** to fill in at the end.
 
 ### D10. Four LLM touchpoints, built in a fixed cut order
@@ -160,7 +160,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** all four, built in that order; if time runs out, cut from the end.
 - **Why:** the first two touch core capabilities; the last two are extras. Trade-off: risk of unfinished extras.
 - **Agent's role:** agent flagged the scope risk and proposed the cut order; I accepted.
-- **Commits:** pending
+- **Commits:** de0557f (goal interpreter, the first touchpoint, #8); evidence assessor, step coach and re-ranker pending
 - **Looking back:** to fill in at the end.
 
 ### D11. Tests on pure domain logic, a fake LLM, one Testcontainers smoke test; local run via compose + Gradle

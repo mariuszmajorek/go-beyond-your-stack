@@ -13,22 +13,23 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toJavaDuration
 
+val DEFAULT_LLM_TIMEOUT = 20.seconds
+
 /** LLM settings from the environment. The API key is not part of it: it goes straight from the environment to the SDK client. */
 data class LlmConfig(val model: String, val timeout: Duration, val forceFail: Boolean) {
     companion object {
-        fun fromEnv() = LlmConfig(
-            model = System.getenv("LLM_MODEL")?.takeIf { it.isNotBlank() } ?: "claude-haiku-5-5",
-            timeout = (System.getenv("LLM_TIMEOUT_SECONDS")?.toLongOrNull() ?: 20).seconds,
-            forceFail = System.getenv("FAKE_LLM_FAIL") == "1",
+        fun fromEnv(env: Map<String, String> = System.getenv()) = LlmConfig(
+            model = env["LLM_MODEL"]?.takeIf { it.isNotBlank() } ?: "claude-haiku-5-5",
+            timeout = env["LLM_TIMEOUT_SECONDS"]?.toLongOrNull()?.seconds ?: DEFAULT_LLM_TIMEOUT,
+            forceFail = env["FAKE_LLM_FAIL"] == "1",
         )
     }
 }
 
 /** Picks the adapter: Claude when an API key is set, otherwise (or with `FAKE_LLM_FAIL=1`) one that always fails. */
-fun LlmConfig.advisor(): LlmAdvisor {
+fun LlmConfig.advisor(apiKey: String? = System.getenv("ANTHROPIC_API_KEY")): LlmAdvisor {
     if (forceFail) return FailingLlmAdvisor("FAKE_LLM_FAIL=1 makes every call to Claude fail")
-    val apiKey = System.getenv("ANTHROPIC_API_KEY")?.takeIf { it.isNotBlank() }
-        ?: return FailingLlmAdvisor("No ANTHROPIC_API_KEY is set, so Claude can't be called")
+    if (apiKey.isNullOrBlank()) return FailingLlmAdvisor("No ANTHROPIC_API_KEY is set, so Claude can't be called")
     val client = AnthropicOkHttpClient.builder().apiKey(apiKey).timeout(timeout.toJavaDuration()).build()
     return AnthropicLlmAdvisor(client, model)
 }
