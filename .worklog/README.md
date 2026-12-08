@@ -182,7 +182,10 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** assess one description against the whole rubric and group the resulting evidence records by project. Open manual review for link-only evidence or an unavailable assessment. Add a capstone Postgres smoke test alongside the original D11 smoke test.
 - **Why:** project evidence uses the existing per-skill decisions and writes levels through the existing transaction. Each record is usable on its own, at the cost of repeating the project text.
 - **Agent's role:** Codex implemented the issue, chose the evidence grouping, and used review feedback to handle link-only evidence through the manual fallback.
+- **Commits:** f78e8a6 (inside the squash merge of #16; see Anything else)
 
 ## Anything else
 
 Built in a new repository with the kit copied in as the first commit. The initial implementation decisions (D1–D11) were settled in one design interview with the coding agent before any code was written.
+
+Two pull requests were squash-merged by mistake. #16 also carried the D12 capstone work, which had been committed locally but never pushed, so D12's code and its `Decision: D12` trailer sit inside f78e8a6 instead of their own commit. #17 had a single commit. Fixing either would need a force-push, so the history stays as it is, and later pull requests use merge commits.
