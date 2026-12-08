@@ -1,0 +1,697 @@
+diff --git a/README.md b/README.md
+index f5ceff1..969dc45 100644
+--- a/README.md
++++ b/README.md
+@@ -49,7 +49,7 @@ export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock
+ 
+ ## JSON API
+ 
+-Every operation the pages offer is also available as JSON. Errors come back as `{"error": "..."}`, with status 400 for invalid input and 404 for a missing profile.
++Every operation the pages offer is also available as JSON. Errors come back as `{"error": "..."}`, with status 400 for invalid input and 404 for a missing profile (or for gaps on a profile with no goal yet).
+ 
+ | Method and path | Body | Does |
+ |---|---|---|
+@@ -60,6 +60,11 @@ Every operation the pages offer is also available as JSON. Errors come back as `
+ | `PUT /api/profiles/{id}/total-years` | `{"totalYears": 6}` | Sets total years of experience |
+ | `PUT /api/profiles/{id}/skills/{skillId}` | `{"level": 3, "years": 4}` | Adds or edits a skill (level 0–4) |
+ | `DELETE /api/profiles/{id}/skills/{skillId}` | | Removes a skill |
++| `GET /api/goals` | | The goal catalog: each goal's kind and required skills with target levels |
++| `PUT /api/profiles/{id}/goal` | `{"goalId": "go-backend"}` | Chooses the profile's goal, replacing any earlier one |
++| `GET /api/profiles/{id}/gaps` | | Gap analysis for the profile's goal: `gaps` (below target level) and `met` |
++
++The goal catalog ships in `src/main/resources/goals.json`. The app refuses to start if a goal names a skill ID that is not in the skill graph, or a target level outside 1–4.
+ 
+ ## Decisions
+ 
+diff --git a/src/main/kotlin/beyond/Api.kt b/src/main/kotlin/beyond/Api.kt
+index c01b394..1c0f4db 100644
+--- a/src/main/kotlin/beyond/Api.kt
++++ b/src/main/kotlin/beyond/Api.kt
+@@ -14,10 +14,12 @@ import kotlinx.serialization.Serializable
+ @Serializable data class CreateProfileRequest(val name: String)
+ @Serializable data class TotalYearsRequest(val totalYears: Int?)
+ @Serializable data class SkillRequest(val level: Int, val years: Int)
++@Serializable data class GoalRequest(val goalId: String)
+ 
+ /** JSON API: the same profile operations as the HTML pages. */
+ fun Route.apiRoutes(service: LearningService) = route("/api") {
+     get("/skills") { call.respond(service.graph.skills) }
++    get("/goals") { call.respond(service.catalog.goals) }
+ 
+     route("/profiles") {
+         get { call.respond(service.listProfiles()) }
+@@ -38,6 +40,14 @@ fun Route.apiRoutes(service: LearningService) = route("/api") {
+             delete("/skills/{skillId}") {
+                 call.respond(service.removeSkill(call.profileId(), call.skillId()))
+             }
++            put("/goal") {
++                val request = call.receive<GoalRequest>()
++                call.respond(service.chooseGoal(call.profileId(), request.goalId))
++            }
++            get("/gaps") {
++                val id = call.profileId()
++                call.respond(service.gapAnalysis(id) ?: throw NotFoundException("Profile $id has no goal yet"))
++            }
+         }
+     }
+ }
+diff --git a/src/main/kotlin/beyond/Goal.kt b/src/main/kotlin/beyond/Goal.kt
+new file mode 100644
+index 0000000..8f1a915
+--- /dev/null
++++ b/src/main/kotlin/beyond/Goal.kt
+@@ -0,0 +1,36 @@
++package beyond
++
++import kotlinx.serialization.SerialName
++import kotlinx.serialization.Serializable
++
++@Serializable
++enum class GoalKind(val label: String) {
++    @SerialName("role") ROLE("Role"),
++    @SerialName("project") PROJECT("Project"),
++    @SerialName("new_stack") NEW_STACK("New stack"),
++}
++
++/** One skill a goal requires, with its target level. */
++@Serializable
++data class Requirement(val skillId: Int, val targetLevel: Int)
++
++@Serializable
++data class Goal(val id: String, val name: String, val kind: GoalKind, val requirements: List<Requirement>)
++
++/** One required skill of the current goal, with the profile's level next to the target level. */
++@Serializable
++data class RequiredSkill(val skillId: Int, val currentLevel: Int, val targetLevel: Int) {
++    val isGap: Boolean get() = currentLevel < targetLevel
++}
++
++/** The profile's goal split into gaps (below target level) and met skills, both in the goal's order. */
++@Serializable
++data class GapAnalysis(val goal: Goal, val gaps: List<RequiredSkill>, val met: List<RequiredSkill>)
++
++/** Compares a profile with a goal. A skill the profile doesn't have counts as level 0. */
++fun gapAnalysis(profile: Profile, goal: Goal): GapAnalysis {
++    val levels = profile.skills.associate { it.skillId to it.level }
++    val required = goal.requirements.map { RequiredSkill(it.skillId, levels[it.skillId] ?: 0, it.targetLevel) }
++    val (gaps, met) = required.partition { it.isGap }
++    return GapAnalysis(goal, gaps, met)
++}
+diff --git a/src/main/kotlin/beyond/GoalCatalog.kt b/src/main/kotlin/beyond/GoalCatalog.kt
+new file mode 100644
+index 0000000..21e237f
+--- /dev/null
++++ b/src/main/kotlin/beyond/GoalCatalog.kt
+@@ -0,0 +1,30 @@
++package beyond
++
++import kotlinx.serialization.json.Json
++
++/** The curated goals that ship with the app (ADR 0001). */
++class GoalCatalog(val goals: List<Goal>, graph: SkillGraph) {
++    private val byId = goals.associateBy { it.id }
++
++    init {
++        check(byId.size == goals.size) { "Goal IDs must be unique in the goal catalog" }
++        for (goal in goals) {
++            val unknown = goal.requirements.map { it.skillId }.filterNot { it in graph }
++            check(unknown.isEmpty()) { "Goal ${goal.id} names skill IDs absent from the skill graph: ${unknown.joinToString()}" }
++            val badTargets = goal.requirements.filterNot { it.targetLevel in MIN_LEVEL + 1..MAX_LEVEL }
++            check(badTargets.isEmpty()) {
++                "Goal ${goal.id} has target levels outside ${MIN_LEVEL + 1}–$MAX_LEVEL for skills ${badTargets.joinToString { "${it.skillId}" }}"
++            }
++        }
++    }
++
++    operator fun get(id: String): Goal? = byId[id]
++
++    companion object {
++        fun load(graph: SkillGraph): GoalCatalog {
++            val text = GoalCatalog::class.java.getResource("/goals.json")?.readText()
++                ?: error("goals.json is missing from the classpath")
++            return GoalCatalog(Json.decodeFromString<List<Goal>>(text), graph)
++        }
++    }
++}
+diff --git a/src/main/kotlin/beyond/LearningService.kt b/src/main/kotlin/beyond/LearningService.kt
+index 41324c7..b0bcda4 100644
+--- a/src/main/kotlin/beyond/LearningService.kt
++++ b/src/main/kotlin/beyond/LearningService.kt
+@@ -7,7 +7,7 @@ const val MIN_LEVEL = 0
+ const val MAX_LEVEL = 4
+ 
+ /** The one entry point for every profile operation, whatever the interface (HTML or JSON). */
+-class LearningService(private val profiles: ProfileRepository, val graph: SkillGraph) {
++class LearningService(private val profiles: ProfileRepository, val graph: SkillGraph, val catalog: GoalCatalog) {
+     fun listProfiles(): List<Profile> = profiles.all()
+ 
+     fun getProfile(id: Long): Profile = profiles.find(id) ?: throw NotFoundException("Profile $id not found")
+@@ -39,6 +39,19 @@ class LearningService(private val profiles: ProfileRepository, val graph: SkillG
+         return profile.copy(skills = profile.skills.filterNot { it.skillId == skillId }).also(profiles::save)
+     }
+ 
++    /** Makes [goalId] the profile's goal, replacing any earlier one. */
++    fun chooseGoal(profileId: Long, goalId: String): Profile {
++        val goal = catalog[goalId] ?: throw ValidationException("Goal $goalId is not in the goal catalog")
++        return getProfile(profileId).copy(goalId = goal.id).also(profiles::save)
++    }
++
++    /** The profile's gaps and met skills for its goal, or null while it has no goal. */
++    fun gapAnalysis(profileId: Long): GapAnalysis? {
++        val profile = getProfile(profileId)
++        val goal = profile.goalId?.let { catalog[it] } ?: return null
++        return gapAnalysis(profile, goal)
++    }
++
+     private fun requireInGraph(skillId: Int) {
+         if (skillId !in graph) throw ValidationException("Skill $skillId is not in the skill graph")
+     }
+diff --git a/src/main/kotlin/beyond/Main.kt b/src/main/kotlin/beyond/Main.kt
+index aed1b8f..6c8bc82 100644
+--- a/src/main/kotlin/beyond/Main.kt
++++ b/src/main/kotlin/beyond/Main.kt
+@@ -4,7 +4,9 @@ import io.ktor.server.engine.embeddedServer
+ import io.ktor.server.netty.Netty
+ 
+ fun main() {
+-    val service = LearningService(PostgresProfileRepository(Db.connect(DbConfig.fromEnv())), SkillGraph.load())
++    val graph = SkillGraph.load()
++    val catalog = GoalCatalog.load(graph) // fails fast if a goal names a skill the graph lacks
++    val service = LearningService(PostgresProfileRepository(Db.connect(DbConfig.fromEnv())), graph, catalog)
+     service.seedDemoProfiles()
+     val port = System.getenv("PORT")?.toIntOrNull() ?: 8080
+     embeddedServer(Netty, port = port, host = "127.0.0.1") { module(service) }.start(wait = true)
+diff --git a/src/main/kotlin/beyond/Pages.kt b/src/main/kotlin/beyond/Pages.kt
+index af9f65a..bebbbba 100644
+--- a/src/main/kotlin/beyond/Pages.kt
++++ b/src/main/kotlin/beyond/Pages.kt
+@@ -19,6 +19,7 @@ import kotlinx.html.button
+ import kotlinx.html.form
+ import kotlinx.html.h1
+ import kotlinx.html.h2
++import kotlinx.html.h3
+ import kotlinx.html.head
+ import kotlinx.html.input
+ import kotlinx.html.label
+@@ -28,7 +29,10 @@ import kotlinx.html.meta
+ import kotlinx.html.optGroup
+ import kotlinx.html.option
+ import kotlinx.html.p
++import kotlinx.html.section
+ import kotlinx.html.select
++import kotlinx.html.span
++import kotlinx.html.strong
+ import kotlinx.html.style
+ import kotlinx.html.table
+ import kotlinx.html.td
+@@ -69,7 +73,7 @@ fun Route.pageRoutes(service: LearningService) {
+ 
+     get("/profiles/{id}") {
+         val profile = service.getProfile(call.profileId())
+-        call.respondHtml { profilePage(service.graph, profile, call.error()) }
++        call.respondHtml { profilePage(service.graph, profile, service.gapAnalysis(profile.id), call.error()) }
+     }
+ 
+     post("/profiles/{id}/total-years") {
+@@ -91,6 +95,20 @@ fun Route.pageRoutes(service: LearningService) {
+         }
+     }
+ 
++    get("/profiles/{id}/goals") {
++        val profile = service.getProfile(call.profileId())
++        call.respondHtml { goalPickerPage(service.graph, service.catalog, profile, call.error()) }
++    }
++
++    post("/profiles/{id}/goal") {
++        val id = call.profileId()
++        val goalId = call.receiveParameters()["goalId"].orEmpty()
++        call.formAction("/profiles/$id/goals") {
++            service.chooseGoal(id, goalId)
++            "/profiles/$id"
++        }
++    }
++
+     post("/profiles/{id}/skills/{skillId}/delete") {
+         val id = call.profileId()
+         call.formAction("/profiles/$id") {
+@@ -117,7 +135,7 @@ private suspend fun RoutingCall.formAction(onError: String, action: () -> String
+     respondRedirect(target)
+ }
+ 
+-private fun HTML.profilePage(graph: SkillGraph, profile: Profile, error: String?) = page(profile.name, error) {
++private fun HTML.profilePage(graph: SkillGraph, profile: Profile, analysis: GapAnalysis?, error: String?) = page(profile.name, error) {
+     p { a("/") { +"← All profiles" } }
+     h1 { +profile.name }
+ 
+@@ -129,6 +147,10 @@ private fun HTML.profilePage(graph: SkillGraph, profile: Profile, error: String?
+         button { +"Save" }
+     }
+ 
++    h2 { +"Goal" }
++    if (analysis == null) p { +"No goal yet. "; a("/profiles/${profile.id}/goals") { +"Choose a goal" } }
++    else gapAnalysisSection(graph, profile, analysis)
++
+     h2 { +"Skills" }
+     if (profile.skills.isEmpty()) p { +"No skills yet: add one below." }
+     else table {
+@@ -178,6 +200,52 @@ private fun HTML.profilePage(graph: SkillGraph, profile: Profile, error: String?
+     }
+ }
+ 
++private fun FlowContent.gapAnalysisSection(graph: SkillGraph, profile: Profile, analysis: GapAnalysis) {
++    p {
++        strong { +analysis.goal.name }; +" (${analysis.goal.kind.label}) · "
++        a("/profiles/${profile.id}/goals") { +"Change goal" }
++    }
++    h3 { +"Gaps (${analysis.gaps.size})" }
++    if (analysis.gaps.isEmpty()) p { +"No gaps: every required skill is at its target level." }
++    else requiredSkillTable(graph, analysis.gaps)
++    h3 { +"Met (${analysis.met.size})" }
++    if (analysis.met.isEmpty()) p { +"None yet." }
++    else requiredSkillTable(graph, analysis.met)
++}
++
++private fun FlowContent.requiredSkillTable(graph: SkillGraph, skills: List<RequiredSkill>) = table {
++    thead { tr { th { +"Skill" }; th { +"Current level" }; th { +"Target level" } } }
++    for (skill in skills) {
++        tr {
++            td { +graph.label(skill.skillId) }
++            td { +LEVEL_NAMES[skill.currentLevel] }
++            td { +LEVEL_NAMES[skill.targetLevel] }
++        }
++    }
++}
++
++private fun HTML.goalPickerPage(graph: SkillGraph, catalog: GoalCatalog, profile: Profile, error: String?) =
++    page("Choose a goal", error) {
++        p { a("/profiles/${profile.id}") { +"← ${profile.name}" } }
++        h1 { +"Choose a goal" }
++        p { +"One goal at a time: choosing a goal replaces the current one." }
++        for (goal in catalog.goals) {
++            section("goal") {
++                h2 { +goal.name; +" "; span("kind") { +goal.kind.label } }
++                ul {
++                    for (requirement in goal.requirements) {
++                        li { +"${graph.label(requirement.skillId)}: ${LEVEL_NAMES[requirement.targetLevel]}" }
++                    }
++                }
++                if (goal.id == profile.goalId) p { strong { +"Current goal" } }
++                else form("/profiles/${profile.id}/goal", method = FormMethod.post) {
++                    input(InputType.hidden, name = "goalId") { value = goal.id }
++                    button { +"Choose this goal" }
++                }
++            }
++        }
++    }
++
+ private fun FlowContent.levelSelect(selected: Int, formId: String? = null) = select {
+     name = "level"
+     formId?.let { attributes["form"] = it }
+@@ -214,6 +282,8 @@ private fun HTML.page(heading: String, error: String?, content: FlowContent.() -
+                 th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #ddd; }
+                 input[type=number] { width: 5rem; }
+                 form { margin: .25rem 0; }
++                .goal { border: 1px solid #ddd; border-radius: 4px; padding: 0 1rem; margin-bottom: 1rem; }
++                .kind { font-size: .8rem; font-weight: normal; background: #eef; padding: .1rem .4rem; border-radius: 4px; }
+                 .error { background: #fde8e8; border: 1px solid #f5a3a3; padding: .5rem .75rem; border-radius: 4px; }
+                 """.trimIndent()
+             }
+diff --git a/src/main/kotlin/beyond/PostgresProfileRepository.kt b/src/main/kotlin/beyond/PostgresProfileRepository.kt
+index c755721..7636b7d 100644
+--- a/src/main/kotlin/beyond/PostgresProfileRepository.kt
++++ b/src/main/kotlin/beyond/PostgresProfileRepository.kt
+@@ -18,6 +18,7 @@ import org.jetbrains.exposed.v1.jdbc.update
+ private object Profiles : LongIdTable("profiles") {
+     val name = text("name")
+     val totalYears = integer("total_years").nullable()
++    val goalId = text("goal_id").nullable()
+ }
+ 
+ private object ProfileSkills : Table("profile_skills") {
+@@ -54,6 +55,7 @@ class PostgresProfileRepository(private val db: Database) : ProfileRepository {
+             Profiles.update({ Profiles.id eq profile.id }) {
+                 it[name] = profile.name
+                 it[totalYears] = profile.totalYears
++                it[goalId] = profile.goalId
+             }
+             ProfileSkills.deleteWhere { ProfileSkills.profileId eq profile.id }
+             ProfileSkills.batchInsert(profile.skills.withIndex()) { (index, skill) ->
+@@ -69,7 +71,7 @@ class PostgresProfileRepository(private val db: Database) : ProfileRepository {
+     private fun Query.inOrder() = orderBy(ProfileSkills.position to SortOrder.ASC)
+ 
+     private fun ResultRow.toProfile(skills: List<ProfileSkill>) =
+-        Profile(this[Profiles.id].value, this[Profiles.name], this[Profiles.totalYears], skills)
++        Profile(this[Profiles.id].value, this[Profiles.name], this[Profiles.totalYears], skills, this[Profiles.goalId])
+ 
+     private fun toSkill(row: ResultRow) =
+         ProfileSkill(row[ProfileSkills.skillId], row[ProfileSkills.level].toInt(), row[ProfileSkills.years])
+diff --git a/src/main/kotlin/beyond/Profile.kt b/src/main/kotlin/beyond/Profile.kt
+index 45323c4..33b2974 100644
+--- a/src/main/kotlin/beyond/Profile.kt
++++ b/src/main/kotlin/beyond/Profile.kt
+@@ -11,6 +11,8 @@ data class Profile(
+     val name: String,
+     val totalYears: Int? = null,
+     val skills: List<ProfileSkill> = emptyList(),
++    /** The catalog goal the person is working towards; one at a time. */
++    val goalId: String? = null,
+ )
+ 
+ /** Port: where profiles are stored. */
+@@ -18,6 +20,6 @@ interface ProfileRepository {
+     fun all(): List<Profile>
+     fun find(id: Long): Profile?
+     fun create(name: String): Profile
+-    /** Replaces the stored profile (name, total years and skills) with this one. */
++    /** Replaces the stored profile (name, total years, skills and goal) with this one. */
+     fun save(profile: Profile)
+ }
+diff --git a/src/main/resources/db/migration/V2__profile_goal.sql b/src/main/resources/db/migration/V2__profile_goal.sql
+new file mode 100644
+index 0000000..01cb6b9
+--- /dev/null
++++ b/src/main/resources/db/migration/V2__profile_goal.sql
+@@ -0,0 +1,3 @@
++-- The catalog goal a profile works towards (one at a time). Goal IDs come from goals.json, which ships
++-- with the app, so there is no goals table to reference.
++ALTER TABLE profiles ADD COLUMN goal_id TEXT;
+diff --git a/src/main/resources/goals.json b/src/main/resources/goals.json
+new file mode 100644
+index 0000000..525f6d3
+--- /dev/null
++++ b/src/main/resources/goals.json
+@@ -0,0 +1,85 @@
++[
++  {
++    "id": "fullstack-typescript",
++    "name": "Full-stack TypeScript developer",
++    "kind": "role",
++    "requirements": [
++      { "skillId": 26, "targetLevel": 3 },
++      { "skillId": 9, "targetLevel": 3 },
++      { "skillId": 33, "targetLevel": 3 },
++      { "skillId": 377, "targetLevel": 3 },
++      { "skillId": 92, "targetLevel": 2 },
++      { "skillId": 14, "targetLevel": 2 },
++      { "skillId": 13, "targetLevel": 2 },
++      { "skillId": 233, "targetLevel": 3 }
++    ]
++  },
++  {
++    "id": "devops-engineer",
++    "name": "DevOps engineer",
++    "kind": "role",
++    "requirements": [
++      { "skillId": 177, "targetLevel": 3 },
++      { "skillId": 204, "targetLevel": 3 },
++      { "skillId": 97, "targetLevel": 2 },
++      { "skillId": 13, "targetLevel": 3 },
++      { "skillId": 88, "targetLevel": 3 },
++      { "skillId": 152, "targetLevel": 3 },
++      { "skillId": 17, "targetLevel": 3 },
++      { "skillId": 1183, "targetLevel": 3 }
++    ]
++  },
++  {
++    "id": "rag-assistant",
++    "name": "Build a RAG assistant over company documents",
++    "kind": "project",
++    "requirements": [
++      { "skillId": 75, "targetLevel": 3 },
++      { "skillId": 430, "targetLevel": 2 },
++      { "skillId": 1336, "targetLevel": 2 },
++      { "skillId": 1319, "targetLevel": 3 },
++      { "skillId": 612, "targetLevel": 2 },
++      { "skillId": 559, "targetLevel": 3 },
++      { "skillId": 14, "targetLevel": 2 },
++      { "skillId": 13, "targetLevel": 2 }
++    ]
++  },
++  {
++    "id": "flutter-mobile-app",
++    "name": "Ship a cross-platform mobile app",
++    "kind": "project",
++    "requirements": [
++      { "skillId": 388, "targetLevel": 2 },
++      { "skillId": 186, "targetLevel": 3 },
++      { "skillId": 42, "targetLevel": 3 },
++      { "skillId": 139, "targetLevel": 2 },
++      { "skillId": 377, "targetLevel": 2 },
++      { "skillId": 233, "targetLevel": 2 }
++    ]
++  },
++  {
++    "id": "go-backend",
++    "name": "Go for backend services",
++    "kind": "new_stack",
++    "requirements": [
++      { "skillId": 52, "targetLevel": 3 },
++      { "skillId": 377, "targetLevel": 3 },
++      { "skillId": 92, "targetLevel": 3 },
++      { "skillId": 14, "targetLevel": 3 },
++      { "skillId": 13, "targetLevel": 3 },
++      { "skillId": 71, "targetLevel": 2 }
++    ]
++  },
++  {
++    "id": "python-data",
++    "name": "Python data stack",
++    "kind": "new_stack",
++    "requirements": [
++      { "skillId": 75, "targetLevel": 3 },
++      { "skillId": 173, "targetLevel": 3 },
++      { "skillId": 167, "targetLevel": 2 },
++      { "skillId": 92, "targetLevel": 3 },
++      { "skillId": 315, "targetLevel": 2 }
++    ]
++  }
++]
+diff --git a/src/test/kotlin/beyond/ApiSmokeTest.kt b/src/test/kotlin/beyond/ApiSmokeTest.kt
+index 62f35c5..ab4eff2 100644
+--- a/src/test/kotlin/beyond/ApiSmokeTest.kt
++++ b/src/test/kotlin/beyond/ApiSmokeTest.kt
+@@ -1,5 +1,6 @@
+ package beyond
+ 
++import io.kotest.matchers.collections.shouldContain
+ import io.kotest.matchers.collections.shouldContainExactly
+ import io.kotest.matchers.shouldBe
+ import io.ktor.client.HttpClient
+@@ -21,7 +22,7 @@ import org.junit.jupiter.api.Test
+ import org.junit.jupiter.api.TestInstance
+ import org.testcontainers.postgresql.PostgreSQLContainer
+ 
+-/** The one end-to-end check: JSON API → LearningService → Postgres, with a "restart" in the middle. */
++/** The one end-to-end check: JSON API → LearningService → Postgres (profiles, goal, gaps), with a "restart" in the middle. */
+ @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+ class ApiSmokeTest {
+     private val postgres = PostgreSQLContainer("postgres:17").apply { start() }
+@@ -31,13 +32,15 @@ class ApiSmokeTest {
+     fun stop() = postgres.stop()
+ 
+     private fun ApplicationTestBuilder.app(): HttpClient {
+-        val service = LearningService(PostgresProfileRepository(Db.connect(config)), SkillGraph.load())
++        val service = SkillGraph.load().let { graph ->
++            LearningService(PostgresProfileRepository(Db.connect(config)), graph, GoalCatalog.load(graph))
++        }
+         application { module(service) }
+         return createClient { install(ContentNegotiation) { json() } }
+     }
+ 
+     @Test
+-    fun `profile operations go through the JSON API and survive a restart`() {
++    fun `profile and goal operations go through the JSON API and survive a restart`() {
+         var id = 0L
+         testApplication {
+             val client = app()
+@@ -59,6 +62,15 @@ class ApiSmokeTest {
+             }.status shouldBe HttpStatusCode.OK
+             client.delete("/api/profiles/$id/skills/14").status shouldBe HttpStatusCode.OK
+ 
++            client.get("/api/profiles/$id/gaps").status shouldBe HttpStatusCode.NotFound
++            client.get("/api/goals").body<List<Goal>>().map { it.id } shouldContain "python-data"
++            client.put("/api/profiles/$id/goal") {
++                contentType(ContentType.Application.Json); setBody(mapOf("goalId" to "python-data"))
++            }.status shouldBe HttpStatusCode.OK
++            client.put("/api/profiles/$id/goal") {
++                contentType(ContentType.Application.Json); setBody(mapOf("goalId" to "astronaut"))
++            }.status shouldBe HttpStatusCode.BadRequest
++
+             client.put("/api/profiles/$id/skills/92") {
+                 contentType(ContentType.Application.Json); setBody(mapOf("level" to 5, "years" to 4))
+             }.status shouldBe HttpStatusCode.BadRequest
+@@ -75,6 +87,12 @@ class ApiSmokeTest {
+             profile.name shouldBe "Smoke dev"
+             profile.totalYears shouldBe 6
+             profile.skills shouldContainExactly listOf(ProfileSkill(skillId = 92, level = 3, years = 4))
++            profile.goalId shouldBe "python-data"
++
++            val analysis = client.get("/api/profiles/$id/gaps").body<GapAnalysis>()
++            analysis.goal.id shouldBe "python-data"
++            analysis.met shouldContainExactly listOf(RequiredSkill(skillId = 92, currentLevel = 3, targetLevel = 3))
++            analysis.gaps.map { it.skillId } shouldContainExactly listOf(75, 173, 167, 315)
+             client.get("/api/profiles").body<List<Profile>>().map { it.id } shouldContainExactly listOf(id)
+         }
+     }
+diff --git a/src/test/kotlin/beyond/GapAnalysisTest.kt b/src/test/kotlin/beyond/GapAnalysisTest.kt
+new file mode 100644
+index 0000000..f1a2d27
+--- /dev/null
++++ b/src/test/kotlin/beyond/GapAnalysisTest.kt
+@@ -0,0 +1,58 @@
++package beyond
++
++import io.kotest.matchers.collections.shouldContainExactly
++import org.junit.jupiter.api.Test
++
++/** The gap rule, through LearningService: a required skill below its target level is a gap. */
++class GapAnalysisTest {
++    private val graph = SkillGraph.load()
++    private val goal = Goal(
++        id = "go-backend", name = "Go for backend services", kind = GoalKind.NEW_STACK,
++        requirements = listOf(
++            Requirement(skillId = 52, targetLevel = 3), // Golang
++            Requirement(skillId = 14, targetLevel = 3), // PostgreSQL
++            Requirement(skillId = 13, targetLevel = 3), // Docker
++        ),
++    )
++    private val service = LearningService(InMemoryProfileRepository(), graph, GoalCatalog(listOf(goal), graph))
++
++    @Test
++    fun `a required skill below its target level is a gap`() {
++        val profile = service.createProfile("Backend dev")
++        service.setSkill(profile.id, skillId = 13, level = 2, years = 3)
++        service.chooseGoal(profile.id, "go-backend")
++
++        service.gapAnalysis(profile.id)!!.gaps shouldContainExactly listOf(
++            RequiredSkill(skillId = 52, currentLevel = 0, targetLevel = 3),
++            RequiredSkill(skillId = 14, currentLevel = 0, targetLevel = 3),
++            RequiredSkill(skillId = 13, currentLevel = 2, targetLevel = 3),
++        )
++    }
++
++    @Test
++    fun `a required skill at or above its target level is met, not a gap`() {
++        val profile = service.createProfile("Backend dev")
++        service.setSkill(profile.id, skillId = 14, level = 3, years = 4)
++        service.setSkill(profile.id, skillId = 13, level = 4, years = 6)
++        service.chooseGoal(profile.id, "go-backend")
++
++        val analysis = service.gapAnalysis(profile.id)!!
++
++        analysis.gaps shouldContainExactly listOf(RequiredSkill(skillId = 52, currentLevel = 0, targetLevel = 3))
++        analysis.met shouldContainExactly listOf(
++            RequiredSkill(skillId = 14, currentLevel = 3, targetLevel = 3),
++            RequiredSkill(skillId = 13, currentLevel = 4, targetLevel = 3),
++        )
++    }
++
++    @Test
++    fun `skills on the profile that the goal doesn't require play no part`() {
++        val profile = service.createProfile("Backend dev")
++        service.setSkill(profile.id, skillId = 56, level = 4, years = 7) // Java
++        service.chooseGoal(profile.id, "go-backend")
++
++        val analysis = service.gapAnalysis(profile.id)!!
++
++        (analysis.gaps + analysis.met).map { it.skillId } shouldContainExactly listOf(52, 14, 13)
++    }
++}
+diff --git a/src/test/kotlin/beyond/GoalCatalogTest.kt b/src/test/kotlin/beyond/GoalCatalogTest.kt
+new file mode 100644
+index 0000000..61f831f
+--- /dev/null
++++ b/src/test/kotlin/beyond/GoalCatalogTest.kt
+@@ -0,0 +1,40 @@
++package beyond
++
++import io.kotest.assertions.throwables.shouldThrow
++import io.kotest.matchers.string.shouldContain
++import org.junit.jupiter.api.Test
++import org.junit.jupiter.params.ParameterizedTest
++import org.junit.jupiter.params.provider.ValueSource
++
++/** The catalog is checked against the skill graph when it is built, so a bad catalog stops the app at startup. */
++class GoalCatalogTest {
++    private val graph = SkillGraph.load()
++
++    private fun goal(id: String, vararg requirements: Requirement) =
++        Goal(id, name = id, kind = GoalKind.ROLE, requirements = requirements.toList())
++
++    @Test
++    fun `a goal naming a skill id absent from the skill graph is refused`() {
++        val error = shouldThrow<IllegalStateException> {
++            GoalCatalog(listOf(goal("ghost", Requirement(skillId = 999_999, targetLevel = 2))), graph)
++        }
++        error.message shouldContain "ghost"
++        error.message shouldContain "999999"
++    }
++
++    @ParameterizedTest
++    @ValueSource(ints = [0, 5])
++    fun `a target level outside 1 to 4 is refused`(targetLevel: Int) {
++        val error = shouldThrow<IllegalStateException> {
++            GoalCatalog(listOf(goal("odd", Requirement(skillId = 92, targetLevel = targetLevel))), graph)
++        }
++        error.message shouldContain "odd"
++    }
++
++    @Test
++    fun `two goals with the same id are refused`() {
++        shouldThrow<IllegalStateException> {
++            GoalCatalog(listOf(goal("twin", Requirement(92, 2)), goal("twin", Requirement(14, 2))), graph)
++        }
++    }
++}
+diff --git a/src/test/kotlin/beyond/LearningServiceTest.kt b/src/test/kotlin/beyond/LearningServiceTest.kt
+index e3b79ef..d36ddda 100644
+--- a/src/test/kotlin/beyond/LearningServiceTest.kt
++++ b/src/test/kotlin/beyond/LearningServiceTest.kt
+@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test
+ 
+ class LearningServiceTest {
+     private val graph = SkillGraph.load()
+-    private val service = LearningService(InMemoryProfileRepository(), graph)
++    private val service = LearningService(InMemoryProfileRepository(), graph, GoalCatalog.load(graph))
+ 
+     @Test
+     fun `a profile created by name appears in the profile list`() {
+@@ -89,4 +89,38 @@ class LearningServiceTest {
+         )
+         service.listProfiles().forEach { it.skills.isNotEmpty() shouldBe true }
+     }
++
++    @Test
++    fun `a profile has no goal and no gap analysis until one is chosen`() {
++        val profile = service.createProfile("Backend dev")
++
++        service.getProfile(profile.id).goalId shouldBe null
++        service.gapAnalysis(profile.id) shouldBe null
++    }
++
++    @Test
++    fun `choosing a goal replaces the previous one`() {
++        val profile = service.createProfile("Backend dev")
++
++        service.chooseGoal(profile.id, "go-backend")
++        service.chooseGoal(profile.id, "devops-engineer")
++
++        service.getProfile(profile.id).goalId shouldBe "devops-engineer"
++        service.gapAnalysis(profile.id)!!.goal.name shouldBe "DevOps engineer"
++    }
++
++    @Test
++    fun `goals not in the goal catalog are rejected`() {
++        val profile = service.createProfile("Backend dev")
++        service.chooseGoal(profile.id, "go-backend")
++
++        shouldThrow<ValidationException> { service.chooseGoal(profile.id, "astronaut") }
++        service.getProfile(profile.id).goalId shouldBe "go-backend"
++    }
++
++    @Test
++    fun `the goal catalog has two roles, two projects and two new stacks`() {
++        service.catalog.goals.groupingBy { it.kind }.eachCount() shouldBe
++            mapOf(GoalKind.ROLE to 2, GoalKind.PROJECT to 2, GoalKind.NEW_STACK to 2)
++    }
+ }

@@ -1,0 +1,1767 @@
+diff --git a/README.md b/README.md
+index 75d7f9c..f52f437 100644
+--- a/README.md
++++ b/README.md
+@@ -38,6 +38,12 @@ Settings come from the environment. The defaults match `compose.yaml`, so nothin
+ | `LLM_TIMEOUT_SECONDS` | `20` (per call) |
+ | `FAKE_LLM_FAIL` | unset; `1` makes every call to Claude fail, to show the fallbacks |
+ 
++## Light and dark mode
++
++The pages follow your system's light or dark setting by default. To override it, use the **Theme** buttons (System, Light, Dark) at the bottom of every page. The choice is a plain form post that stores a `theme` cookie for a year, so it works without JavaScript, and the page renders in that mode from the first byte, with no flash. Choose **System** to follow the system setting again.
++
++Every color comes from CSS custom properties, with one light and one dark palette in `Theme.kt`. A unit test checks that every text and UI color pair in both palettes meets WCAG AA contrast.
++
+ ## Claude
+ 
+ The app runs fully without an API key. With `ANTHROPIC_API_KEY` set, Claude (through the official Anthropic Java SDK) maps a goal written in your own words onto skills from the skill graph, which you review before applying, and re-ranks a learning path to suit your background. The key is read from the environment and kept out of storage and logs.
+diff --git a/src/main/kotlin/beyond/Pages.kt b/src/main/kotlin/beyond/Pages.kt
+index 99a3b9d..5e27830 100644
+--- a/src/main/kotlin/beyond/Pages.kt
++++ b/src/main/kotlin/beyond/Pages.kt
+@@ -1,37 +1,51 @@
+ package beyond
+ 
++import io.ktor.http.Cookie
++import io.ktor.http.HttpMethod
+ import io.ktor.http.Parameters
+ import io.ktor.http.encodeURLParameter
++import io.ktor.http.formUrlEncode
+ import io.ktor.server.html.respondHtml
++import io.ktor.server.request.httpMethod
++import io.ktor.server.request.path
+ import io.ktor.server.request.receiveParameters
+ import io.ktor.server.response.respondRedirect
+ import io.ktor.server.routing.Route
+ import io.ktor.server.routing.RoutingCall
+ import io.ktor.server.routing.get
+ import io.ktor.server.routing.post
++import kotlinx.html.A
++import kotlinx.html.ButtonType
++import kotlinx.html.FORM
+ import kotlinx.html.FlowContent
+ import kotlinx.html.FormMethod
+-import kotlinx.html.HTML
+ import kotlinx.html.InputType
+-import kotlinx.html.PhrasingContent
++import kotlinx.html.TD
++import kotlinx.html.TR
+ import kotlinx.html.a
+ import kotlinx.html.body
+ import kotlinx.html.button
++import kotlinx.html.div
++import kotlinx.html.footer
+ import kotlinx.html.form
+ import kotlinx.html.h1
+ import kotlinx.html.h2
+ import kotlinx.html.h3
+ import kotlinx.html.head
++import kotlinx.html.header
+ import kotlinx.html.id
+ import kotlinx.html.input
+ import kotlinx.html.label
+ import kotlinx.html.li
+ import kotlinx.html.main
+ import kotlinx.html.meta
++import kotlinx.html.nav
+ import kotlinx.html.ol
+ import kotlinx.html.optGroup
+ import kotlinx.html.option
+ import kotlinx.html.p
++import kotlinx.html.progress
++import kotlinx.html.script
+ import kotlinx.html.section
+ import kotlinx.html.select
+ import kotlinx.html.span
+@@ -58,26 +72,46 @@ private val GoalKind.label: String
+         GoalKind.FREE_TEXT -> "Your own words"
+     }
+ 
++/** What a button or link that calls Claude says while the request is in progress (see [PENDING_SCRIPT]). */
++private const val ASKING_CLAUDE = "Asking Claude…"
++
+ /** Server-rendered pages. Path changes show their result immediately; other forms redirect. */
+ fun Route.pageRoutes(service: LearningService) {
+     get("/") {
+-        call.respondHtml {
+-            page("Profiles", call.error()) {
+-                h1 { +"Pick a profile" }
+-                ul {
+-                    for (profile in service.listProfiles()) {
+-                        li { a("/profiles/${profile.id}") { +profile.name } }
+-                    }
++        val profiles = service.listProfiles()
++        call.respondPage("Profiles", call.error()) {
++            h1 { +"Pick a profile" }
++            if (profiles.isEmpty()) {
++                emptyState("No profiles yet.", "#profile-name", "Create your first profile")
++            } else {
++                ul("profile-list") {
++                    for (profile in profiles) li { a("/profiles/${profile.id}") { +profile.name } }
+                 }
+-                h2 { +"Or create one" }
+-                form("/profiles", method = FormMethod.post) {
+-                    input(InputType.text, name = "name") { placeholder = "Your name or role"; required = true }
+-                    button { +"Create profile" }
++            }
++            h2 { +if (profiles.isEmpty()) "Create a profile" else "Or create one" }
++            form("/profiles", method = FormMethod.post, classes = "form-row") {
++                field("Name") {
++                    input(InputType.text, name = "name") {
++                        id = "profile-name"; placeholder = "Your name or role"; required = true
++                    }
+                 }
++                primaryButton("Create profile")
+             }
+         }
+     }
+ 
++    post("/theme") {
++        val form = call.receiveParameters()
++        val theme = Theme.parse(form["theme"])
++        call.response.cookies.append(
++            Cookie(
++                THEME_COOKIE, theme.value, maxAge = THEME_COOKIE_MAX_AGE, path = "/", httpOnly = true,
++                extensions = mapOf("SameSite" to "Lax"),
++            ),
++        )
++        call.respondRedirect(safeReturnPath(form["back"]))
++    }
++
+     post("/profiles") {
+         val name = call.receiveParameters()["name"].orEmpty()
+         call.formAction("/") { "/profiles/${service.createProfile(name).id}" }
+@@ -85,7 +119,7 @@ fun Route.pageRoutes(service: LearningService) {
+ 
+     get("/profiles/{id}") {
+         val profile = service.getProfile(call.profileId())
+-        call.respondHtml { profilePage(service.graph, profile, service.gapAnalysis(profile.id), call.error()) }
++        call.profilePage(service.graph, profile, service.gapAnalysis(profile.id))
+     }
+ 
+     post("/profiles/{id}/total-years") {
+@@ -108,7 +142,7 @@ fun Route.pageRoutes(service: LearningService) {
+ 
+     get("/profiles/{id}/goals") {
+         val profile = service.getProfile(call.profileId())
+-        call.respondHtml { goalPickerPage(service.graph, service.catalog, profile, call.error()) }
++        call.goalPickerPage(service.graph, service.catalog, profile)
+     }
+ 
+     get("/profiles/{id}/goals/interpret") {
+@@ -119,7 +153,7 @@ fun Route.pageRoutes(service: LearningService) {
+         } catch (e: ValidationException) {
+             return@get call.respondRedirect("/profiles/${profile.id}/goals?error=${e.message.orEmpty().encodeURLParameter()}")
+         }
+-        call.respondHtml { goalProposalPage(service.graph, profile, interpretation) }
++        call.goalProposalPage(service.graph, profile, interpretation)
+     }
+ 
+     post("/profiles/{id}/free-text-goal") {
+@@ -166,9 +200,7 @@ fun Route.pageRoutes(service: LearningService) {
+ 
+     get("/profiles/{id}/path") {
+         val profile = service.getProfile(call.profileId())
+-        call.respondHtml {
+-            pathPage(service.graph, profile, service.learningPath(profile.id), call.error(), notice = call.request.queryParameters["notice"])
+-        }
++        call.pathPage(service.graph, profile, service.learningPath(profile.id), notice = call.request.queryParameters["notice"])
+     }
+ 
+     post("/profiles/{id}/path/re-rank") {
+@@ -183,9 +215,9 @@ fun Route.pageRoutes(service: LearningService) {
+     }
+ 
+     get("/profiles/{id}/path/steps/{skillId}/coach") {
+-        val id = call.profileId()
+-        val coaching = service.coachStep(id, call.skillId())
+-        call.respondHtml { studyPlanPage(service.graph, id, coaching) }
++        val profile = service.getProfile(call.profileId())
++        val coaching = service.coachStep(profile.id, call.skillId())
++        call.studyPlanPage(service.graph, profile, coaching)
+     }
+ 
+     post("/profiles/{id}/path/steps/{skillId}/level") {
+@@ -228,6 +260,13 @@ fun Route.pageRoutes(service: LearningService) {
+     }
+ }
+ 
++private const val THEME_COOKIE_MAX_AGE = 365 * 24 * 60 * 60
++
++/** [raw] if it is a path on this site, so the theme form can't redirect elsewhere; otherwise the home page. */
++private fun safeReturnPath(raw: String?): String =
++    raw?.takeIf { it.startsWith("/") && !it.startsWith("//") && !it.startsWith("/\\") && it.none(Char::isISOControl) }
++        ?: "/"
++
+ private fun invalid(message: String): Nothing = throw ValidationException(message)
+ 
+ private fun Parameters.int(name: String, label: String = name.replaceFirstChar { it.uppercase() }): Int =
+@@ -251,75 +290,92 @@ private suspend fun RoutingCall.pathChangeAction(onError: String, graph: SkillGr
+     formAction(onError) {
+         val change = action()
+         if (change.path == null) return@formAction "/profiles/${change.profile.id}"
+-        respondHtml { pathPage(graph, change.profile, change.path, error = null, diff = change.diff) }
++        pathPage(graph, change.profile, change.path, diff = change.diff)
+         null
+     }
+ 
+-private fun HTML.profilePage(graph: SkillGraph, profile: Profile, analysis: GapAnalysis?, error: String?) = page(profile.name, error) {
+-    p { a("/") { +"← All profiles" } }
+-    h1 { +profile.name }
++/** The pages a profile's header links to; the current one is marked. */
++private enum class Section(val label: String, val suffix: String) {
++    PROFILE("Profile", ""), GOAL("Goal", "/goals"), PATH("Learning path", "/path"),
++}
+ 
+-    form("/profiles/${profile.id}/total-years", method = FormMethod.post) {
+-        label { +"Total years of experience " }
+-        input(InputType.number, name = "totalYears") {
+-            min = "0"; value = profile.totalYears?.toString().orEmpty()
+-        }
+-        button { +"Save" }
+-    }
++private suspend fun RoutingCall.profilePage(graph: SkillGraph, profile: Profile, analysis: GapAnalysis?) =
++    respondPage(profile.name, error(), profile, Section.PROFILE) {
++        h1 { +profile.name }
+ 
+-    h2 { +"Goal" }
+-    if (analysis == null) p { +"No goal yet. "; a("/profiles/${profile.id}/goals") { +"Choose a goal" } }
+-    else gapAnalysisSection(graph, profile, analysis)
++        form("/profiles/${profile.id}/total-years", method = FormMethod.post, classes = "form-row") {
++            field("Total years of experience") {
++                input(InputType.number, name = "totalYears") {
++                    min = "0"; value = profile.totalYears?.toString().orEmpty()
++                }
++            }
++            secondaryButton("Save")
++        }
+ 
+-    h2 { +"Skills" }
+-    if (profile.skills.isEmpty()) p { +"No skills yet: add one below." }
+-    else table {
+-        thead { tr { th { +"Skill" }; th { +"Level" }; th { +"Years" }; th { } } }
+-        for (skill in profile.skills.sortedBy { graph[it.skillId]?.name }) {
+-            tr {
+-                td { +graph.label(skill.skillId) }
+-                td {
+-                    form("/profiles/${profile.id}/skills", method = FormMethod.post) {
+-                        attributes["id"] = "edit-${skill.skillId}"
+-                        input(InputType.hidden, name = "skillId") { value = skill.skillId.toString() }
++        h2 { +"Goal" }
++        if (analysis == null) noGoal(profile)
++        else gapAnalysisSection(graph, profile, analysis)
++
++        h2 { +"Skills" }
++        if (profile.skills.isEmpty()) emptyState("No skills yet.", "#add-skill", "Add your first skill")
++        else table("stack") {
++            thead { tr { th { +"Skill" }; th { +"Level" }; th { +"Years" }; th { span("visually-hidden") { +"Actions" } } } }
++            for (skill in profile.skills.sortedBy { graph[it.skillId]?.name }) {
++                val skillName = graph.label(skill.skillId)
++                val formId = "edit-${skill.skillId}"
++                tr {
++                    cell("Skill") {
++                        +skillName
++                        form("/profiles/${profile.id}/skills", method = FormMethod.post) {
++                            id = formId
++                            input(InputType.hidden, name = "skillId") { value = skill.skillId.toString() }
++                        }
+                     }
+-                    levelSelect(skill.level, formId = "edit-${skill.skillId}")
+-                }
+-                td {
+-                    input(InputType.number, name = "years") {
+-                        attributes["form"] = "edit-${skill.skillId}"; min = "0"; value = skill.years.toString()
++                    cell("Level") { levelSelect(skill.level, formId = formId, ariaLabel = "Level for $skillName") }
++                    cell("Years") {
++                        input(InputType.number, name = "years") {
++                            attributes["form"] = formId; min = "0"; value = skill.years.toString()
++                            attributes["aria-label"] = "Years with $skillName"
++                        }
+                     }
+-                }
+-                td {
+-                    button { attributes["form"] = "edit-${skill.skillId}"; +"Save" }
+-                    form("/profiles/${profile.id}/skills/${skill.skillId}/delete", method = FormMethod.post) {
+-                        style = "display:inline"
+-                        button { +"Remove" }
++                    td("row-actions") {
++                        button(type = ButtonType.submit) {
++                            attributes["form"] = formId; attributes["aria-label"] = "Save $skillName"; +"Save"
++                        }
++                        form("/profiles/${profile.id}/skills/${skill.skillId}/delete", method = FormMethod.post, classes = "inline") {
++                            button(type = ButtonType.submit) { attributes["aria-label"] = "Remove $skillName"; +"Remove" }
++                        }
+                     }
+                 }
+             }
+         }
+-    }
+ 
+-    h2 { +"Add a skill" }
+-    form("/profiles/${profile.id}/skills", method = FormMethod.post) {
+-        skillSelect(graph)
+-        levelSelect(2)
+-        input(InputType.number, name = "years") { min = "0"; value = "1"; placeholder = "Years" }
+-        button { +"Add" }
++        h2 { +"Add a skill" }
++        form("/profiles/${profile.id}/skills", method = FormMethod.post, classes = "form-row") {
++            field("Skill") { skillSelect(graph, id = "add-skill") }
++            field("Level") { levelSelect(2) }
++            field("Years") { input(InputType.number, name = "years") { min = "0"; value = "1" } }
++            primaryButton("Add skill")
++        }
+     }
+-}
++
++private fun FlowContent.noGoal(profile: Profile) =
++    emptyState("No goal yet.", "/profiles/${profile.id}/goals", "Choose a goal")
+ 
+ private fun FlowContent.gapAnalysisSection(graph: SkillGraph, profile: Profile, analysis: GapAnalysis) {
+     p {
+-        strong { +analysis.goal.name }; +" (${analysis.goal.kind.label}) · "
++        strong { +analysis.goal.name }; +" "; span("kind") { +analysis.goal.kind.label }; +" · "
+         a("/profiles/${profile.id}/goals") { +"Change goal" }; +" · "
+         a("/profiles/${profile.id}/path") { +"Learning path" }
+     }
+-    requiredSkillTable(graph, profile, "Gaps", analysis.gaps, ifEmpty = "No gaps: every required skill is at its target level.", canRemove = true)
+-    requiredSkillTable(graph, profile, "Met", analysis.met, ifEmpty = "None yet.", canRemove = false)
++    requiredSkillTable(graph, profile, "Gaps", analysis.gaps, canRemove = true) {
++        emptyState("No gaps: every required skill is at its target level.", "#add-gap", "Add a gap")
++    }
++    requiredSkillTable(graph, profile, "Met", analysis.met, canRemove = false) {
++        emptyState("None yet.", "/profiles/${profile.id}/path", "Work through your learning path")
++    }
+     if (analysis.removed.isNotEmpty()) {
+-        requiredSkillTable(graph, profile, "Removed by you", analysis.removed, ifEmpty = "", canRemove = false)
++        requiredSkillTable(graph, profile, "Removed by you", analysis.removed, canRemove = false) {}
+     }
+ 
+     val shown = (analysis.gaps + analysis.met + analysis.removed).map { it.skillId }.toSet()
+@@ -327,19 +383,16 @@ private fun FlowContent.gapAnalysisSection(graph: SkillGraph, profile: Profile,
+     if (dormant.isNotEmpty()) {
+         p { +"Also removed, applying if a later goal requires them:" }
+         ul {
+-            for (skillId in dormant) li { +graph.label(skillId); +" "; undoButton(profile.id, skillId) }
++            for (skillId in dormant) li { +graph.label(skillId); +" "; undoButton(graph, profile.id, skillId) }
+         }
+     }
+ 
+     h3 { +"Add a gap" }
+-    p { +"Any skill from the skill graph, with the level you want to reach. It stays when you change goal." }
+-    form("/profiles/${profile.id}/added-gaps", method = FormMethod.post) {
+-        skillSelect(graph)
+-        select {
+-            name = "targetLevel"
+-            for (level in TARGET_LEVELS) option { value = level.toString(); selected = level == 3; +LEVEL_NAMES[level] }
+-        }
+-        button { +"Add gap" }
++    p("hint") { +"Any skill from the skill graph, with the level you want to reach. It stays when you change goal." }
++    form("/profiles/${profile.id}/added-gaps", method = FormMethod.post, classes = "form-row") {
++        field("Skill") { skillSelect(graph, id = "add-gap") }
++        field("Target level") { levelSelect(3, name = "targetLevel", levels = TARGET_LEVELS) }
++        primaryButton("Add gap")
+     }
+ }
+ 
+@@ -349,30 +402,32 @@ private fun FlowContent.requiredSkillTable(
+     profile: Profile,
+     heading: String,
+     skills: List<RequiredSkill>,
+-    ifEmpty: String,
+     canRemove: Boolean,
++    ifEmpty: FlowContent.() -> Unit,
+ ) {
+     h3 { +"$heading (${skills.size})" }
+     if (skills.isEmpty()) {
+-        p { +ifEmpty }
++        ifEmpty()
+         return
+     }
+-    table {
+-        thead { tr { th { +"Skill" }; th { +"Current level" }; th { +"Target level" }; th { } } }
++    table("stack") {
++        thead {
++            tr { th { +"Skill" }; th { +"Current level" }; th { +"Target level" }; th { span("visually-hidden") { +"Actions" } } }
++        }
+         for (skill in skills) {
+             val overridden = profile.hasGapOverride(skill.skillId)
++            val skillName = graph.label(skill.skillId)
+             tr {
+-                td { +graph.label(skill.skillId); if (overridden) { +" "; span("kind") { +"overridden" } } }
+-                td { +LEVEL_NAMES[skill.currentLevel] }
+-                td { +LEVEL_NAMES[skill.targetLevel] }
+-                td {
++                cell("Skill") { span { +skillName; if (overridden) { +" "; span("kind") { +"overridden" } } } }
++                cell("Current level") { +LEVEL_NAMES[skill.currentLevel] }
++                cell("Target level") { +LEVEL_NAMES[skill.targetLevel] }
++                td("row-actions") {
+                     if (canRemove) {
+-                        form("/profiles/${profile.id}/removed-gaps/${skill.skillId}", method = FormMethod.post) {
+-                            style = "display:inline"
+-                            button { +"Remove" }
++                        form("/profiles/${profile.id}/removed-gaps/${skill.skillId}", method = FormMethod.post, classes = "inline") {
++                            button(type = ButtonType.submit) { attributes["aria-label"] = "Remove $skillName from gaps"; +"Remove" }
+                         }
+                     }
+-                    if (overridden) undoButton(profile.id, skill.skillId)
++                    if (overridden) undoButton(graph, profile.id, skill.skillId)
+                 }
+             }
+         }
+@@ -380,67 +435,99 @@ private fun FlowContent.requiredSkillTable(
+ }
+ 
+ /** Undoes the profile's gap override for one skill, so the goal decides again. */
+-private fun FlowContent.undoButton(profileId: Long, skillId: Int) =
+-    form("/profiles/$profileId/gap-overrides/$skillId/undo", method = FormMethod.post) {
+-        style = "display:inline"
+-        button { +"Undo" }
++private fun FlowContent.undoButton(graph: SkillGraph, profileId: Long, skillId: Int) =
++    form("/profiles/$profileId/gap-overrides/$skillId/undo", method = FormMethod.post, classes = "inline") {
++        button(type = ButtonType.submit) { attributes["aria-label"] = "Undo change to ${graph.label(skillId)}"; +"Undo" }
+     }
+ 
+ /** [notice] is the reason a re-rank kept the path's order, if one just did. */
+-private fun HTML.pathPage(
++private suspend fun RoutingCall.pathPage(
+     graph: SkillGraph,
+     profile: Profile,
+     path: LearningPath?,
+-    error: String?,
+     diff: PathDiff? = null,
+     notice: String? = null,
+-) = page("Learning path", error) {
+-    p { a("/profiles/${profile.id}") { +"← ${profile.name}" } }
++) = respondPage("Learning path", error(), profile, Section.PATH, here = "/profiles/${profile.id}/path") {
+     h1 { +"Learning path" }
+     if (path == null) {
+-        p { +"No goal yet. "; a("/profiles/${profile.id}/goals") { +"Choose a goal" } }
+-        return@page
++        noGoal(profile)
++        return@respondPage
+     }
+     p {
+-        +"For "; strong { +path.goal.name }; +" (${path.goal.kind.label}). "
++        +"For "; strong { +path.goal.name }; +" "; span("kind") { +path.goal.kind.label }; +". "
+         +"Parent skills always come before their children; by default the smallest level gaps come first."
+     }
+     if (diff != null) pathChangeSummary(graph, diff)
+     notice?.let { fallbackNotice(it) }
+-    if (path.steps.isEmpty()) {
+-        p { +"No steps: every required skill is at its target level." }
+-        return@page
++    if (path.steps.none { it.state != StepState.DROPPED }) {
++        p("empty") {
++            +"No steps: every required skill is at its target level. "
++            a("/profiles/${profile.id}#add-gap") { +"Add a gap" }
++            +" or "
++            a("/profiles/${profile.id}/goals") { +"choose another goal" }
++            +"."
++        }
++    } else {
++        pathSteps(graph, profile, path)
++    }
++    val dropped = path.steps.filter { it.state == StepState.DROPPED }
++    if (dropped.isNotEmpty()) {
++        h2 { +"Dropped steps" }
++        ul("dropped") { for (step in dropped) li { stepLabel(graph, step) } }
+     }
++}
++
++private fun FlowContent.pathSteps(graph: SkillGraph, profile: Profile, path: LearningPath) {
+     if (path.goalReached) {
+         p("reached") { strong { +"Goal reached! " }; +"You have reached ${path.goal.name}." }
+     }
+-    p { strong { +"Progress: " }; +"${path.progress.done} of ${path.progress.total} steps done" }
++    div("progress") {
++        label {
++            htmlFor = "path-progress"
++            strong { +"Progress: " }; +"${path.progress.done} of ${path.progress.total} steps done"
++        }
++        progress {
++            id = "path-progress"
++            value = path.progress.done.toString(); max = path.progress.total.toString()
++            +"${path.progress.done} of ${path.progress.total}"
++        }
++    }
++    path.nextStep?.let { next ->
++        p { strong { +"Next step: " }; a("#step-${next.skillId}") { +graph.label(next.skillId) } }
++    }
+     val pendingEvidence = profile.evidence.filter { it.awaitingReview }.groupBy { it.skillId }
+     if (path.openSteps.size >= 2) {
+-        form("/profiles/${profile.id}/path/re-rank", method = FormMethod.post) {
+-            +"Claude can re-rank the open steps to suit your skills and experience. "
+-            button { +"Re-rank for me" }
++        form("/profiles/${profile.id}/path/re-rank", method = FormMethod.post, classes = "form-row") {
++            pending()
++            span { +"Claude can re-rank the open steps to suit your skills and experience." }
++            primaryButton("Re-rank for me")
+         }
+     }
+     ol("path") {
+         for (step in path.steps.filter { it.state != StepState.DROPPED }) {
+             val isNext = step == path.nextStep
++            val skillName = graph.label(step.skillId)
+             li(if (isNext) "next" else step.state.name.lowercase()) {
+                 id = "step-${step.skillId}"
+-                stepLabel(graph, step, profile.levelOf(step.skillId))
+-                when {
+-                    isNext -> { +" "; span("badge") { +"Next step" } }
+-                    step.state == StepState.DONE -> { +" "; span("badge") { +"Done" } }
++                if (isNext) attributes["aria-current"] = "step"
++                div("step-head") {
++                    span { stepLabel(graph, step, profile.levelOf(step.skillId)) }
++                    when {
++                        isNext -> span("badge") { +"Next step" }
++                        step.state == StepState.DONE -> span("badge done") { +"✓ Done" }
++                    }
+                 }
+                 val stepUrl = "/profiles/${profile.id}/path/steps/${step.skillId}"
+-                +" · "
+-                a("$stepUrl/coach") {
+-                    attributes["aria-label"] = "Study plan for ${graph.label(step.skillId)}"
+-                    +"Study plan"
++                p("step-links") {
++                    a("$stepUrl/coach") {
++                        attributes["aria-label"] = "Study plan for $skillName"
++                        pending("Preparing study plan…")
++                        +"Study plan"
++                    }
+                 }
+                 val pending = pendingEvidence[step.skillId].orEmpty()
+                 if (step.state == StepState.OPEN) {
+-                    evidenceForm(stepUrl)
++                    evidenceForm(stepUrl, step.skillId)
+                 }
+                 for (evidence in pending) {
+                     if (step.state == StepState.OPEN || (step.state == StepState.DONE && evidence.proposedLevel != null)) {
+@@ -448,26 +535,19 @@ private fun HTML.pathPage(
+                     }
+                 }
+                 if (step.state == StepState.DONE || (step.state == StepState.OPEN && pending.none { it.notice != null })) {
+-                    form("$stepUrl/level", method = FormMethod.post) {
+-                        label {
+-                            +"Your level "
+-                            levelSelect(profile.levelOf(step.skillId))
+-                        }
+-                        button { +"Record level" }
++                    form("$stepUrl/level", method = FormMethod.post, classes = "form-row") {
++                        field("Your level") { levelSelect(profile.levelOf(step.skillId)) }
++                        secondaryButton("Record level")
+                     }
+                 }
+             }
+         }
+     }
+-    val dropped = path.steps.filter { it.state == StepState.DROPPED }
+-    if (dropped.isNotEmpty()) {
+-        h2 { +"Dropped steps" }
+-        ul { for (step in dropped) li { stepLabel(graph, step) } }
+-    }
+ }
+ 
+-private fun FlowContent.pathChangeSummary(graph: SkillGraph, diff: PathDiff) = section {
+-    h2 { +"Path change summary" }
++private fun FlowContent.pathChangeSummary(graph: SkillGraph, diff: PathDiff) = section("summary") {
++    attributes["aria-labelledby"] = "path-change-summary"
++    h2 { id = "path-change-summary"; +"Path change summary" }
+     ul {
+         for ((label, steps) in listOf(
+             "Kept" to diff.kept,
+@@ -494,18 +574,19 @@ private fun FlowContent.stepLabel(graph: SkillGraph, step: Step, currentLevel: I
+     }
+ }
+ 
+-private fun FlowContent.evidenceForm(stepUrl: String) {
+-    form("$stepUrl/evidence", method = FormMethod.post) {
+-        label {
+-            +"Link or description of what you built"
+-            textArea(rows = "2", cols = "50") {
++private fun FlowContent.evidenceForm(stepUrl: String, skillId: Int) {
++    form("$stepUrl/evidence", method = FormMethod.post, classes = "evidence-form") {
++        pending()
++        field("Link or description of what you built") {
++            textArea(rows = "2") {
++                id = "evidence-$skillId"
+                 name = "text"
+                 required = true
+                 maxLength = MAX_EVIDENCE_LENGTH.toString()
+                 placeholder = "Describe what the link shows so Claude can assess it."
+             }
+         }
+-        button { +"Submit evidence" }
++        primaryButton("Submit evidence")
+     }
+ }
+ 
+@@ -516,50 +597,50 @@ private fun FlowContent.evidenceReview(stepUrl: String, evidence: Evidence, curr
+         val action = "$stepUrl/evidence/${evidence.id}/confirm"
+         if (level != null) {
+             p { strong { +"Claude proposes ${LEVEL_NAMES[level]}" }; +". ${evidence.reason.orEmpty()}" }
+-            form(action, method = FormMethod.post) {
+-                if (canAccept) button { name = "accepted"; value = "true"; +"Accept" }
+-                button { name = "accepted"; value = "false"; +"Reject" }
++            form(action, method = FormMethod.post, classes = "actions") {
++                if (canAccept) button(type = ButtonType.submit, name = "accepted", classes = "primary") { value = "true"; +"Accept" }
++                button(type = ButtonType.submit, name = "accepted") { value = "false"; +"Reject" }
+             }
+         } else {
+             p("notice") { +evidence.notice.orEmpty() }
+-            form(action, method = FormMethod.post) {
+-                label {
+-                    +"Your level "
+-                    levelSelect(currentLevel, name = "selfReportedLevel")
+-                }
+-                button { +"Record your level" }
++            form(action, method = FormMethod.post, classes = "form-row") {
++                field("Your level") { levelSelect(currentLevel, name = "selfReportedLevel") }
++                primaryButton("Record your level")
+             }
+         }
+     }
+ }
+ 
+-private fun HTML.studyPlanPage(graph: SkillGraph, profileId: Long, coaching: StepCoaching) = page("Study plan", error = null) {
+-    p { a("/profiles/$profileId/path") { +"← Learning path" } }
+-    h1 { +"Study plan" }
+-    val step = coaching.step
+-    p { stepLabel(graph, step) }
+-    coaching.notice?.let { fallbackNotice(it) }
+-    ol {
+-        li { strong { +"Review " }; +coaching.plan.review }
+-        li { strong { +"Practice " }; +coaching.plan.practice }
+-        li { strong { +"Check " }; +coaching.plan.check }
++private suspend fun RoutingCall.studyPlanPage(graph: SkillGraph, profile: Profile, coaching: StepCoaching) =
++    respondPage("Study plan", error = null, profile, Section.PATH) {
++        p { a("/profiles/${profile.id}/path#step-${coaching.step.skillId}") { +"← Learning path" } }
++        h1 { +"Study plan" }
++        val step = coaching.step
++        p { stepLabel(graph, step) }
++        coaching.notice?.let { fallbackNotice(it) }
++        ol("plan") {
++            li { strong { +"Review " }; +coaching.plan.review }
++            li { strong { +"Practice " }; +coaching.plan.practice }
++            li { strong { +"Check " }; +coaching.plan.check }
++        }
+     }
+-}
+ 
+-private fun HTML.goalPickerPage(graph: SkillGraph, catalog: GoalCatalog, profile: Profile, error: String?) =
+-    page("Choose a goal", error) {
+-        p { a("/profiles/${profile.id}") { +"← ${profile.name}" } }
++private suspend fun RoutingCall.goalPickerPage(graph: SkillGraph, catalog: GoalCatalog, profile: Profile) =
++    respondPage("Choose a goal", error(), profile, Section.GOAL) {
+         h1 { +"Choose a goal" }
+         p { +"One goal at a time: choosing a goal replaces the current one." }
+         profile.freeTextGoal?.let { goal -> p { +"Current goal, in your own words: "; strong { +goal.name } } }
+         section("goal") {
+             h2 { +"Describe it in your own words" }
+             p { +"Claude maps it onto skills from the skill graph with target levels; you review them before applying." }
+-            form("/profiles/${profile.id}/goals/interpret", method = FormMethod.get) {
+-                input(InputType.text, name = "text") {
+-                    placeholder = "e.g. I want to build backend services in Go"; required = true; size = "50"
++            form("/profiles/${profile.id}/goals/interpret", method = FormMethod.get, classes = "form-row") {
++                pending()
++                field("Your goal", grow = true) {
++                    input(InputType.text, name = "text") {
++                        placeholder = "e.g. I want to build backend services in Go"; required = true
++                    }
+                 }
+-                button { +"Propose skills" }
++                primaryButton("Propose skills")
+             }
+         }
+         h2 { +"Or pick one from the catalog" }
+@@ -567,16 +648,22 @@ private fun HTML.goalPickerPage(graph: SkillGraph, catalog: GoalCatalog, profile
+             section("goal") {
+                 h3 { +goal.name; +" "; span("kind") { +goal.kind.label } }
+                 requirementList(graph, goal)
+-                if (goal.id == profile.goalId) p { strong { +"Current goal" } }
+-                else form("/profiles/${profile.id}/goal", method = FormMethod.post) {
+-                    input(InputType.hidden, name = "goalId") { value = goal.id }
+-                    button { +"Choose this goal" }
+-                }
++                if (goal.id == profile.goalId) p { span("badge") { +"Current goal" } }
++                else chooseGoalForm(profile, goal)
+             }
+         }
+     }
+ 
+-private fun FlowContent.skillSelect(graph: SkillGraph) = select {
++private fun FlowContent.chooseGoalForm(profile: Profile, goal: Goal) =
++    form("/profiles/${profile.id}/goal", method = FormMethod.post) {
++        input(InputType.hidden, name = "goalId") { value = goal.id }
++        button(type = ButtonType.submit, classes = "primary") {
++            attributes["aria-label"] = "Choose ${goal.name}"; +"Choose this goal"
++        }
++    }
++
++private fun FlowContent.skillSelect(graph: SkillGraph, id: String) = select {
++    this.id = id
+     name = "skillId"; required = true
+     option { value = ""; +"Choose a skill…" }
+     for ((root, members) in graph.byRoot()) {
+@@ -588,8 +675,8 @@ private fun FlowContent.skillSelect(graph: SkillGraph) = select {
+     }
+ }
+ 
+-private fun HTML.goalProposalPage(graph: SkillGraph, profile: Profile, interpretation: GoalInterpretation) =
+-    page("Review your goal", error = null) {
++private suspend fun RoutingCall.goalProposalPage(graph: SkillGraph, profile: Profile, interpretation: GoalInterpretation) =
++    respondPage("Review your goal", error = null, profile, Section.GOAL) {
+         p { a("/profiles/${profile.id}/goals") { +"← Choose a goal" } }
+         h1 { +"Review your goal" }
+         p { +"You wrote: "; strong { +interpretation.text } }
+@@ -598,32 +685,39 @@ private fun HTML.goalProposalPage(graph: SkillGraph, profile: Profile, interpret
+             InterpretationSource.LLM -> {
+                 p { +"Claude proposes these skills. Untick any you don't want and adjust target levels, then apply." }
+                 form("/profiles/${profile.id}/free-text-goal", method = FormMethod.post) {
+-                    label { +"Goal name " }
+-                    input(InputType.text, name = "name") { value = goal.name; required = true; size = "40" }
+-                    table {
++                    field("Goal name", grow = true) {
++                        input(InputType.text, name = "name") { value = goal.name; required = true }
++                    }
++                    table("stack") {
+                         thead { tr { th { +"Keep" }; th { +"Skill" }; th { +"Target level" } } }
+                         for (requirement in goal.requirements) {
++                            val skillName = graph.label(requirement.skillId)
+                             tr {
+-                                td {
++                                cell("Keep") {
+                                     input(InputType.checkBox, name = "skill") {
++                                        id = "keep-${requirement.skillId}"
+                                         value = requirement.skillId.toString(); checked = true
+                                     }
+                                 }
+-                                td { +graph.label(requirement.skillId) }
+-                                td { levelSelect(requirement.targetLevel, name = "level-${requirement.skillId}", levels = TARGET_LEVELS) }
++                                cell("Skill") { label { htmlFor = "keep-${requirement.skillId}"; +skillName } }
++                                cell("Target level") {
++                                    levelSelect(
++                                        requirement.targetLevel, name = "level-${requirement.skillId}", levels = TARGET_LEVELS,
++                                        ariaLabel = "Target level for $skillName",
++                                    )
++                                }
+                             }
+                         }
+                     }
+-                    button { +"Apply this goal" }
++                    primaryButton("Apply this goal")
+                 }
+             }
+             InterpretationSource.FALLBACK -> {
+                 fallbackNotice(interpretation.notice.orEmpty())
+-                h2 { +goal.name; +" "; span("kind") { +goal.kind.label } }
+-                requirementList(graph, goal)
+-                form("/profiles/${profile.id}/goal", method = FormMethod.post) {
+-                    input(InputType.hidden, name = "goalId") { value = goal.id }
+-                    button { +"Choose this goal" }
++                section("goal") {
++                    h2 { +goal.name; +" "; span("kind") { +goal.kind.label } }
++                    requirementList(graph, goal)
++                    chooseGoalForm(profile, goal)
+                 }
+             }
+         }
+@@ -643,14 +737,49 @@ fun FlowContent.fallbackNotice(reason: String) = p("notice") {
+     +reason
+ }
+ 
++/** Says there is nothing here yet, and links to the action that fills it. */
++private fun FlowContent.emptyState(message: String, href: String, action: String) = p("empty") {
++    +"$message "
++    a(href) { +action }
++}
++
++/** A visible label wrapping one form control. */
++private fun FlowContent.field(text: String, grow: Boolean = false, control: FlowContent.() -> Unit) =
++    label(if (grow) "field grow" else "field") {
++        span("field-label") { +text }
++        control()
++    }
++
++private fun FlowContent.primaryButton(text: String) = button(type = ButtonType.submit, classes = "primary") { +text }
++
++private fun FlowContent.secondaryButton(text: String) = button(type = ButtonType.submit) { +text }
++
++/** Marks a form that calls Claude: [PENDING_SCRIPT] shows [text] on its buttons and blocks a second submit. */
++private fun FORM.pending(text: String = ASKING_CLAUDE) {
++    attributes["data-pending"] = text
++}
++
++/** Marks a link that calls Claude: [PENDING_SCRIPT] shows [text] and ignores a second click. */
++private fun A.pending(text: String) {
++    attributes["data-pending"] = text
++}
++
++/** A table cell that, on a narrow screen, shows its column name beside the value. */
++private fun TR.cell(label: String, content: TD.() -> Unit) = td {
++    attributes["data-label"] = label
++    content()
++}
++
+ private fun FlowContent.levelSelect(
+     selected: Int,
+     formId: String? = null,
+     name: String = "level",
+     levels: IntRange = MIN_LEVEL..MAX_LEVEL,
++    ariaLabel: String? = null,
+ ) = select {
+     this.name = name
+     formId?.let { attributes["form"] = it }
++    ariaLabel?.let { attributes["aria-label"] = it }
+     for (level in levels) {
+         option { value = level.toString(); this.selected = level == selected; +LEVEL_NAMES[level] }
+     }
+@@ -672,37 +801,121 @@ private fun SkillGraph.byRoot(): List<Pair<Skill, List<Pair<Skill, Int>>>> {
+         .map { root -> root to walk(root, 0) }
+ }
+ 
+-private fun HTML.page(heading: String, error: String?, content: FlowContent.() -> Unit) {
+-    head {
+-        meta(charset = "utf-8")
+-        title { +"$heading · Go beyond your stack" }
+-        style {
+-            unsafe {
+-                +"""
+-                body { font-family: system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; color: #1d1d1f; }
+-                table { border-collapse: collapse; width: 100%; margin-bottom: 1rem; }
+-                th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #ddd; }
+-                input[type=number] { width: 5rem; }
+-                form { margin: .25rem 0; }
+-                textarea { display: block; max-width: 100%; }
+-                .evidence-review { border-left: 2px solid #ccc; padding-left: .75rem; overflow-wrap: anywhere; }
+-                .goal { border: 1px solid #ddd; border-radius: 4px; padding: 0 1rem; margin-bottom: 1rem; }
+-                .kind { font-size: .8rem; font-weight: normal; background: #eef; padding: .1rem .4rem; border-radius: 4px; }
+-                .notice { background: #fff6dd; border: 1px solid #e8c766; padding: .5rem .75rem; border-radius: 4px; }
+-                .path li { padding: .4rem .5rem; margin-bottom: .25rem; border-radius: 4px; }
+-                .path li.next { background: #e8f4ea; border: 1px solid #8cc79a; }
+-                .path li.done { color: #555; }
+-                .reached { background: #e8f4ea; border: 1px solid #8cc79a; padding: .5rem .75rem; border-radius: 4px; }
+-                .badge { font-size: .8rem; background: #2e7d32; color: #fff; padding: .1rem .4rem; border-radius: 4px; }
+-                .error { background: #fde8e8; border: 1px solid #f5a3a3; padding: .5rem .75rem; border-radius: 4px; }
+-                """.trimIndent()
++/** This page's path and query without one-off messages, for the theme form to return to. */
++private fun RoutingCall.currentPage(): String {
++    val query = request.queryParameters.entries()
++        .filter { (name, _) -> name != "error" && name != "notice" }
++        .flatMap { (name, values) -> values.map { name to it } }
++        .formUrlEncode()
++    return request.path() + if (query.isEmpty()) "" else "?$query"
++}
++
++/**
++ * Responds with a page: the header (with the profile's links when [profile] is given), [content], and the theme toggle.
++ * [here] is where the theme toggle returns to; pages rendered by a POST must give it, since the form can't return to a POST.
++ */
++private suspend fun RoutingCall.respondPage(
++    heading: String,
++    error: String?,
++    profile: Profile? = null,
++    section: Section? = null,
++    here: String = if (request.httpMethod == HttpMethod.Get) currentPage() else "/",
++    content: FlowContent.() -> Unit,
++) {
++    val theme = Theme.parse(request.cookies[THEME_COOKIE])
++    respondHtml {
++        if (theme != Theme.SYSTEM) attributes["data-theme"] = theme.value
++        attributes["lang"] = "en"
++        head {
++            meta(charset = "utf-8")
++            meta(name = "viewport", content = "width=device-width, initial-scale=1")
++            title { +"$heading · Go beyond your stack" }
++            style { unsafe { +STYLESHEET } }
++        }
++        body {
++            header("site-header") {
++                div("bar") {
++                    a("/", classes = "brand") { +"Go beyond your stack" }
++                    if (profile != null) {
++                        nav {
++                            attributes["aria-label"] = "Profile"
++                            span("nav-profile") { +profile.name }
++                            ul {
++                                for (link in Section.entries) {
++                                    li {
++                                        a("/profiles/${profile.id}${link.suffix}") {
++                                            if (link == section) attributes["aria-current"] = "page"
++                                            +link.label
++                                        }
++                                    }
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++            main {
++                if (error != null) p("error") { attributes["role"] = "alert"; +error }
++                content()
+             }
++            footer("site-footer") { themeToggle(theme, here) }
++            script { unsafe { +PENDING_SCRIPT } }
+         }
+     }
+-    body {
+-        main {
+-            if (error != null) p("error") { +error }
+-            content()
++}
++
++/** System, Light or Dark, as a plain form post, so it works without JavaScript. */
++private fun FlowContent.themeToggle(current: Theme, here: String) =
++    form("/theme", method = FormMethod.post, classes = "theme-toggle") {
++        input(InputType.hidden, name = "back") { value = here }
++        span("field-label") { id = "theme-label"; +"Theme" }
++        div("segmented") {
++            attributes["role"] = "group"
++            attributes["aria-labelledby"] = "theme-label"
++            for (theme in Theme.entries) {
++                button(type = ButtonType.submit, name = "theme") {
++                    value = theme.value
++                    attributes["aria-pressed"] = (theme == current).toString()
++                    +theme.label
++                }
++            }
+         }
+     }
+-}
++
++/**
++ * Progressive enhancement for forms and links that call Claude: while the request runs they say so, and a second
++ * submit or click is ignored. Restored when the browser shows the page again from its back/forward cache.
++ */
++private val PENDING_SCRIPT = """
++    (function () {
++      function busy(el) { el.dataset.busy = '1'; el.setAttribute('aria-busy', 'true'); }
++      document.addEventListener('submit', function (e) {
++        var form = e.target;
++        if (!form.matches('form[data-pending]')) return;
++        if (form.dataset.busy) { e.preventDefault(); return; }
++        busy(form);
++        setTimeout(function () {
++          form.querySelectorAll('button').forEach(function (b) {
++            b.dataset.label = b.textContent; b.textContent = form.dataset.pending; b.disabled = true;
++          });
++        }, 0);
++      });
++      document.addEventListener('click', function (e) {
++        var link = e.target.closest && e.target.closest('a[data-pending]');
++        if (!link || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
++        if (link.dataset.busy) { e.preventDefault(); return; }
++        busy(link);
++        link.dataset.label = link.textContent; link.textContent = link.dataset.pending;
++      });
++      window.addEventListener('pageshow', function () {
++        document.querySelectorAll('[data-busy]').forEach(function (el) {
++          delete el.dataset.busy; el.removeAttribute('aria-busy');
++          var labelled = el.tagName === 'A' ? [el] : el.querySelectorAll('button');
++          labelled.forEach(function (b) {
++            if (b.dataset.label) { b.textContent = b.dataset.label; delete b.dataset.label; }
++            b.disabled = false;
++          });
++        });
++      });
++    })();
++""".trimIndent()
+diff --git a/src/test/kotlin/beyond/ApiSmokeTest.kt b/src/test/kotlin/beyond/ApiSmokeTest.kt
+index f7d70f9..22c2c96 100644
+--- a/src/test/kotlin/beyond/ApiSmokeTest.kt
++++ b/src/test/kotlin/beyond/ApiSmokeTest.kt
+@@ -8,15 +8,19 @@ import io.kotest.matchers.string.shouldContain
+ import io.ktor.client.HttpClient
+ import io.ktor.client.call.body
+ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
++import io.ktor.client.plugins.cookies.HttpCookies
+ import io.ktor.client.request.delete
++import io.ktor.client.request.forms.submitForm
+ import io.ktor.client.request.get
+ import io.ktor.client.request.post
+ import io.ktor.client.request.put
+ import io.ktor.client.request.setBody
+ import io.ktor.client.statement.bodyAsText
+ import io.ktor.http.ContentType
++import io.ktor.http.HttpHeaders
+ import io.ktor.http.HttpStatusCode
+ import io.ktor.http.contentType
++import io.ktor.http.parameters
+ import io.ktor.serialization.kotlinx.json.json
+ import io.ktor.server.testing.ApplicationTestBuilder
+ import io.ktor.server.testing.testApplication
+@@ -27,7 +31,7 @@ import org.junit.jupiter.api.Test
+ import org.junit.jupiter.api.TestInstance
+ import org.testcontainers.postgresql.PostgreSQLContainer
+ 
+-/** The one end-to-end check: JSON API → LearningService → Postgres (profiles, goal, gaps, gap overrides, learning path, progress, re-rank), with a "restart" in the middle. */
++/** The one end-to-end check: JSON API → LearningService → Postgres (profiles, goal, gaps, gap overrides, learning path, progress, re-rank) and the theme cookie, with a "restart" in the middle. */
+ @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+ class ApiSmokeTest {
+     private val postgres = PostgreSQLContainer("postgres:17").apply { start() }
+@@ -145,6 +149,15 @@ class ApiSmokeTest {
+             fallback = evidence.body<Evidence>()
+             fallback.proposedLevel shouldBe null
+             fallback.notice shouldNotBe null
++
++            // The theme form sets a cookie, and the cookie changes the rendered theme.
++            val browser = createClient { followRedirects = false; install(HttpCookies) }
++            browser.get("/profiles/$id").bodyAsText() shouldContain "<html lang=\"en\">"
++            browser.submitForm("/theme", parameters { append("theme", "dark"); append("back", "/profiles/$id") })
++                .headers[HttpHeaders.Location] shouldBe "/profiles/$id"
++            browser.get("/profiles/$id").bodyAsText() shouldContain "<html data-theme=\"dark\""
++            browser.submitForm("/theme", parameters { append("theme", "system"); append("back", "/") })
++            browser.get("/profiles/$id").bodyAsText() shouldContain "<html lang=\"en\">"
+         }
+ 
+         testApplication {
+package beyond
+
+import kotlin.math.pow
+
+/** The color mode a person picked; [SYSTEM] follows `prefers-color-scheme`. Stored in the [THEME_COOKIE] cookie. */
+enum class Theme(val label: String) {
+    SYSTEM("System"), LIGHT("Light"), DARK("Dark");
+
+    val value: String get() = name.lowercase()
+
+    companion object {
+        fun parse(value: String?): Theme = entries.firstOrNull { it.value == value } ?: SYSTEM
+    }
+}
+
+const val THEME_COOKIE = "theme"
+
+/** One color mode's colors. Every color on the pages comes from these, through CSS custom properties. */
+data class Palette(
+    val name: String,
+    val bg: String,
+    val surface: String,
+    val text: String,
+    val muted: String,
+    val border: String,
+    val controlBorder: String,
+    val link: String,
+    val primary: String,
+    val onPrimary: String,
+    val focus: String,
+    val noticeBg: String,
+    val noticeBorder: String,
+    val errorBg: String,
+    val errorBorder: String,
+    val errorText: String,
+    val successBg: String,
+    val successBorder: String,
+    val badgeBg: String,
+    val badgeText: String,
+    val kindBg: String,
+    val kindText: String,
+) {
+    /** Custom property name to color, in declaration order. */
+    val variables: List<Pair<String, String>>
+        get() = listOf(
+            "bg" to bg, "surface" to surface, "text" to text, "muted" to muted, "border" to border,
+            "control-border" to controlBorder, "link" to link, "primary" to primary, "on-primary" to onPrimary,
+            "focus" to focus, "notice-bg" to noticeBg, "notice-border" to noticeBorder, "error-bg" to errorBg,
+            "error-border" to errorBorder, "error-text" to errorText, "success-bg" to successBg,
+            "success-border" to successBorder, "badge-bg" to badgeBg, "badge-text" to badgeText,
+            "kind-bg" to kindBg, "kind-text" to kindText,
+        )
+
+    /** The foreground and background pairs the stylesheet uses, with the WCAG AA minimum each must meet. */
+    fun contrastPairs(): List<ContrastPair> {
+        val text = 4.5
+        val ui = 3.0
+        return listOf(
+            ContrastPair("text on page", this.text, bg, text),
+            ContrastPair("text on surface", this.text, surface, text),
+            ContrastPair("muted text on page", muted, bg, text),
+            ContrastPair("muted text on surface", muted, surface, text),
+            ContrastPair("link on page", link, bg, text),
+            ContrastPair("link on surface", link, surface, text),
+            ContrastPair("primary button label", onPrimary, primary, text),
+            ContrastPair("primary button and progress bar on page", primary, bg, ui),
+            ContrastPair("control border on page", controlBorder, bg, ui),
+            ContrastPair("control border on surface", controlBorder, surface, ui),
+            ContrastPair("focus ring on page", focus, bg, ui),
+            ContrastPair("focus ring on surface", focus, surface, ui),
+            ContrastPair("text in notice", this.text, noticeBg, text),
+            ContrastPair("error text", errorText, errorBg, text),
+            ContrastPair("text in next step and goal reached", this.text, successBg, text),
+            ContrastPair("muted text in next step", muted, successBg, text),
+            ContrastPair("link in next step", link, successBg, text),
+            ContrastPair("control border in next step", controlBorder, successBg, ui),
+            ContrastPair("focus ring in next step", focus, successBg, ui),
+            ContrastPair("next step edge", successBorder, bg, ui),
+            ContrastPair("badge", badgeText, badgeBg, text),
+            ContrastPair("done badge", bg, muted, text),
+            ContrastPair("goal kind", kindText, kindBg, text),
+        )
+    }
+}
+
+data class ContrastPair(val label: String, val foreground: String, val background: String, val minimum: Double)
+
+val LIGHT_PALETTE = Palette(
+    name = "light",
+    bg = "#ffffff",
+    surface = "#f4f5f7",
+    text = "#1d1d1f",
+    muted = "#545a61",
+    border = "#d5d9de",
+    controlBorder = "#6b7178",
+    link = "#0b57d0",
+    primary = "#0b57d0",
+    onPrimary = "#ffffff",
+    focus = "#0b57d0",
+    noticeBg = "#fff4d6",
+    noticeBorder = "#a86b00",
+    errorBg = "#fdecec",
+    errorBorder = "#c5221f",
+    errorText = "#8c1d18",
+    successBg = "#e7f4ea",
+    successBorder = "#1e7e34",
+    badgeBg = "#1b6e2e",
+    badgeText = "#ffffff",
+    kindBg = "#e8ecfb",
+    kindText = "#2c3a8a",
+)
+
+val DARK_PALETTE = Palette(
+    name = "dark",
+    bg = "#131417",
+    surface = "#1d1f23",
+    text = "#e8eaed",
+    muted = "#a8aeb6",
+    border = "#34383e",
+    controlBorder = "#868d96",
+    link = "#8ab4f8",
+    primary = "#8ab4f8",
+    onPrimary = "#0b1d3a",
+    focus = "#8ab4f8",
+    noticeBg = "#33290d",
+    noticeBorder = "#d6a52c",
+    errorBg = "#3a1716",
+    errorBorder = "#f28b82",
+    errorText = "#ffb4ab",
+    successBg = "#11291a",
+    successBorder = "#5bb974",
+    badgeBg = "#5bb974",
+    badgeText = "#0b2312",
+    kindBg = "#262d4f",
+    kindText = "#c6cdf7",
+)
+
+/** WCAG 2 contrast ratio between two `#rrggbb` colors, from 1 to 21. */
+fun contrastRatio(a: String, b: String): Double {
+    val (light, dark) = listOf(relativeLuminance(a), relativeLuminance(b)).sortedDescending()
+    return (light + 0.05) / (dark + 0.05)
+}
+
+private fun relativeLuminance(hex: String): Double {
+    val (r, g, b) = (0..2).map { i ->
+        val channel = hex.removePrefix("#").substring(i * 2, i * 2 + 2).toInt(16) / 255.0
+        if (channel <= 0.04045) channel / 12.92 else ((channel + 0.055) / 1.055).pow(2.4)
+    }
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+private fun Palette.declarations(): String = variables.joinToString(" ") { (name, color) -> "--$name: $color;" }
+
+/**
+ * The one stylesheet every page shares. Colors come only from the palette's custom properties: light by default,
+ * dark when the system prefers it, and `data-theme` on `<html>` (from the theme cookie) overrides the system.
+ */
+val STYLESHEET: String = """
+:root { color-scheme: light; ${LIGHT_PALETTE.declarations()} }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme=light]) { color-scheme: dark; ${DARK_PALETTE.declarations()} }
+}
+:root[data-theme=dark] { color-scheme: dark; ${DARK_PALETTE.declarations()} }
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.5;
+  background: var(--bg); color: var(--text); overflow-wrap: anywhere; }
+a { color: var(--link); text-underline-offset: .15em; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+h1 { font-size: 1.75rem; line-height: 1.2; margin: .75rem 0 1rem; }
+h2 { font-size: 1.3rem; margin: 1.75rem 0 .5rem; }
+h3 { font-size: 1.05rem; margin: 1.25rem 0 .5rem; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.site-header { background: var(--surface); border-bottom: 1px solid var(--border); }
+.bar, main, .site-footer { max-width: 52rem; margin: 0 auto; padding-inline: 1rem; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.5rem; padding-block: .6rem; }
+.brand { font-weight: 700; color: var(--text); text-decoration: none; }
+.site-header nav { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1rem; }
+.site-header nav ul { display: flex; flex-wrap: wrap; gap: .25rem 1rem; list-style: none; margin: 0; padding: 0; }
+.nav-profile { color: var(--muted); }
+.site-header nav a[aria-current=page] { color: var(--text); font-weight: 600; text-decoration-thickness: 2px; }
+main { padding-block: .5rem 2rem; }
+.site-footer { border-top: 1px solid var(--border); padding-block: 1rem 2rem; }
+
+input, select, textarea, button { font: inherit; color: var(--text); background: var(--bg);
+  border: 1px solid var(--control-border); border-radius: 6px; padding: .4rem .6rem; max-width: 100%; }
+::placeholder { color: var(--muted); opacity: 1; }
+input[type=number] { width: 6rem; }
+input[type=checkbox] { width: 1.25rem; height: 1.25rem; accent-color: var(--primary); }
+textarea { display: block; width: 100%; resize: vertical; }
+button { background: var(--surface); cursor: pointer; }
+button:hover { border-color: var(--text); }
+button.primary { background: var(--primary); color: var(--on-primary); border-color: var(--primary); font-weight: 600; }
+button.primary:hover { border-color: var(--text); }
+button:disabled { cursor: progress; opacity: .8; }
+form { margin: .5rem 0; }
+form.inline { display: inline; margin: 0; }
+.field { display: flex; flex-direction: column; gap: .2rem; min-width: 0; max-width: 100%; margin-bottom: .5rem; }
+.field-label { font-weight: 600; font-size: .9rem; }
+.form-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .5rem .75rem; }
+.form-row .field { margin-bottom: 0; }
+.form-row .field.grow { flex: 1 1 16rem; }
+.field.grow input { width: 100%; }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.hint, .empty { color: var(--muted); }
+.empty a { font-weight: 600; }
+
+table { border-collapse: collapse; width: 100%; margin-bottom: 1rem; }
+th, td { text-align: left; padding: .4rem .5rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
+th { color: var(--muted); font-size: .9rem; font-weight: 600; }
+td.row-actions { white-space: nowrap; }
+td.row-actions > * + * { margin-left: .35rem; }
+
+.notice, .error, .reached { padding: .5rem .75rem; border-radius: 6px; border: 1px solid; border-left-width: 4px; }
+.notice { background: var(--notice-bg); border-color: var(--notice-border); }
+.error { background: var(--error-bg); color: var(--error-text); border-color: var(--error-border); }
+.reached { background: var(--success-bg); border-color: var(--success-border); }
+.badge, .kind { display: inline-block; font-size: .8rem; padding: .05rem .5rem; border-radius: 999px; white-space: nowrap; }
+.badge { background: var(--badge-bg); color: var(--badge-text); font-weight: 600; }
+.badge.done { background: var(--muted); color: var(--bg); }
+.kind { background: var(--kind-bg); color: var(--kind-text); font-weight: normal; }
+.goal, .summary { border: 1px solid var(--border); border-radius: 8px; padding: .25rem 1rem; margin-bottom: 1rem; }
+.summary h2 { margin-top: .75rem; }
+.evidence-review { border-left: 3px solid var(--control-border); padding-left: .75rem; margin: .75rem 0; }
+
+.progress { margin: 1rem 0; }
+.progress label { display: block; margin-bottom: .3rem; }
+progress { appearance: none; -webkit-appearance: none; display: block; width: 100%; height: .8rem;
+  border: 1px solid var(--control-border); border-radius: 999px; background: var(--bg); overflow: hidden; }
+progress::-webkit-progress-bar { background: var(--bg); }
+progress::-webkit-progress-value { background: var(--primary); }
+progress::-moz-progress-bar { background: var(--primary); }
+.path { padding-left: 1.75rem; }
+.path > li { padding: .6rem .75rem; margin-bottom: .6rem; border: 1px solid var(--border); border-radius: 8px; }
+.path > li.next { background: var(--success-bg); border: 2px solid var(--success-border); border-left-width: 6px; }
+.path > li.done { color: var(--muted); border-style: dashed; }
+.path > li.done strong { color: var(--muted); }
+.step-head { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; }
+.step-links { margin: .25rem 0; }
+
+.theme-toggle { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.segmented { display: inline-flex; flex-wrap: wrap; gap: .25rem; }
+.segmented button[aria-pressed=true] { background: var(--primary); color: var(--on-primary); border-color: var(--primary); font-weight: 600; }
+
+@media (max-width: 40rem) {
+  h1 { font-size: 1.5rem; }
+  table.stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  table.stack, table.stack tbody, table.stack tr, table.stack td { display: block; width: 100%; }
+  table.stack tr { border: 1px solid var(--border); border-radius: 8px; padding: .25rem .75rem; margin-bottom: .5rem; }
+  table.stack td { display: flex; justify-content: space-between; align-items: center; gap: .75rem; border: 0; padding: .3rem 0; }
+  table.stack td[data-label]::before { content: attr(data-label); color: var(--muted); font-weight: 600; font-size: .9rem; }
+  table.stack td.row-actions { justify-content: flex-start; white-space: normal; }
+  .path { padding-left: 1.25rem; }
+}
+""".trimStart()
+package beyond
+
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.ktor.client.HttpClient
+import io.ktor.client.request.cookie
+import io.ktor.client.request.forms.submitForm
+import io.ktor.client.request.get
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.parameters
+import io.ktor.server.testing.ApplicationTestBuilder
+import io.ktor.server.testing.testApplication
+import org.junit.jupiter.api.Test
+
+/** The server-rendered pages, against the in-memory repository with Claude off. */
+class PagesTest {
+    private val graph = SkillGraph.load()
+    private val service = LearningService(InMemoryProfileRepository(), graph, GoalCatalog.load(graph))
+
+    private fun pages(test: suspend ApplicationTestBuilder.(HttpClient) -> Unit) = testApplication {
+        application { module(service) }
+        test(createClient { followRedirects = false })
+    }
+
+    @Test
+    fun `the theme form stores the choice in a cookie and returns to the page`() = pages { client ->
+        val response = client.submitForm("/theme", parameters { append("theme", "dark"); append("back", "/profiles/7/path") })
+
+        response.status shouldBe HttpStatusCode.Found
+        response.headers[HttpHeaders.Location] shouldBe "/profiles/7/path"
+        response.headers[HttpHeaders.SetCookie]!! shouldContain "theme=dark"
+    }
+
+    @Test
+    fun `the theme form only returns to a page of this site`() = pages { client ->
+        for (back in listOf("https://evil.example/", "//evil.example/", "/\\evil.example", "")) {
+            client.submitForm("/theme", parameters { append("theme", "light"); append("back", back) })
+                .headers[HttpHeaders.Location] shouldBe "/"
+        }
+    }
+
+    @Test
+    fun `a page renders in the saved theme, and System leaves it to the browser`() = pages { client ->
+        client.get("/") { cookie("theme", "dark") }.bodyAsText() shouldContain """<html data-theme="dark""""
+        client.get("/") { cookie("theme", "light") }.bodyAsText() shouldContain """<html data-theme="light""""
+        val system = client.get("/").bodyAsText()
+        system shouldContain "<html lang=\"en\">"
+        system shouldContain "prefers-color-scheme: dark"
+    }
+
+    @Test
+    fun `every page offers the theme toggle with the current choice marked`() = pages { client ->
+        val page = client.get("/") { cookie("theme", "light") }.bodyAsText()
+
+        page shouldContain """action="/theme""""
+        page shouldContain """<button name="theme" type="submit" value="light" aria-pressed="true">Light</button>"""
+        page shouldContain """<button name="theme" type="submit" value="dark" aria-pressed="false">Dark</button>"""
+        page shouldContain """<button name="theme" type="submit" value="system" aria-pressed="false">System</button>"""
+    }
+
+    @Test
+    fun `a profile's pages share a header naming the profile, with the current page marked`() = pages { client ->
+        val profile = service.createProfile("Header dev")
+        service.chooseGoal(profile.id, "python-data")
+
+        for ((page, current) in listOf("" to "Profile", "/goals" to "Goal", "/path" to "Learning path")) {
+            val html = client.get("/profiles/${profile.id}$page").bodyAsText()
+            html shouldContain """<a href="/" class="brand">"""
+            html shouldContain "Header dev"
+            html shouldContain """<a href="/profiles/${profile.id}$page" aria-current="page">$current</a>"""
+        }
+    }
+
+    @Test
+    fun `empty states name the next action and link to it`() = pages { client ->
+        client.get("/").bodyAsText() shouldContain """No profiles yet. <a href="#profile-name">Create your first profile</a>"""
+
+        val profile = service.createProfile("Empty dev")
+        val profilePage = client.get("/profiles/${profile.id}").bodyAsText()
+        profilePage shouldContain """No skills yet. <a href="#add-skill">Add your first skill</a>"""
+        profilePage shouldContain """No goal yet. <a href="/profiles/${profile.id}/goals">Choose a goal</a>"""
+        client.get("/profiles/${profile.id}/path").bodyAsText() shouldContain
+            """No goal yet. <a href="/profiles/${profile.id}/goals">Choose a goal</a>"""
+
+        service.setSkill(profile.id, skillId = 92, level = 4, years = 5)
+        service.applyFreeTextGoal(profile.id, "SQL only", listOf(Requirement(92, 3)))
+        client.get("/profiles/${profile.id}/path").bodyAsText() shouldContain
+            """<a href="/profiles/${profile.id}#add-gap">Add a gap</a> or <a href="/profiles/${profile.id}/goals">choose another goal</a>"""
+    }
+
+    @Test
+    fun `the learning path shows a progress bar and marks the next step`() = pages { client ->
+        val profile = service.createProfile("Path dev")
+        val path = service.chooseGoal(profile.id, "python-data").path!!
+        service.recordLevel(profile.id, path.steps.first().skillId, path.steps.first().targetLevel)
+        val next = service.learningPath(profile.id)!!.nextStep!!
+
+        val html = client.get("/profiles/${profile.id}/path").bodyAsText()
+
+        html shouldContain """<progress id="path-progress" value="1" max="${path.steps.size}">"""
+        html shouldContain """<li class="next" id="step-${next.skillId}" aria-current="step">"""
+        html shouldContain """<li class="done" id="step-${path.steps.first().skillId}">"""
+    }
+
+    @Test
+    fun `forms and links that call Claude are marked to show a pending state`() = pages { client ->
+        val profile = service.createProfile("Pending dev")
+        service.chooseGoal(profile.id, "python-data")
+        val stepUrl = "/profiles/${profile.id}/path/steps/${service.learningPath(profile.id)!!.nextStep!!.skillId}"
+
+        val path = client.get("/profiles/${profile.id}/path").bodyAsText()
+        path shouldContain """<form action="/profiles/${profile.id}/path/re-rank" method="post" class="form-row" data-pending="Asking Claude…">"""
+        path shouldContain """<form action="$stepUrl/evidence" method="post" class="evidence-form" data-pending="Asking Claude…">"""
+        path shouldContain """data-pending="Preparing study plan…">Study plan</a>"""
+        path shouldContain "addEventListener('submit'"
+        client.get("/profiles/${profile.id}/goals").bodyAsText() shouldContain
+            """<form action="/profiles/${profile.id}/goals/interpret" method="get" class="form-row" data-pending="Asking Claude…">"""
+    }
+
+    @Test
+    fun `form controls have visible labels`() = pages { client ->
+        val profile = service.createProfile("Label dev")
+
+        client.get("/").bodyAsText() shouldContain """<span class="field-label">Name</span><input type="text" name="name" id="profile-name""""
+        client.get("/profiles/${profile.id}").bodyAsText() shouldContain """<span class="field-label">Skill</span><select id="add-skill""""
+    }
+
+    @Test
+    fun `the theme toggle on a page shown after a path change returns to the learning path`() = pages { client ->
+        val profile = service.createProfile("Change dev")
+
+        val html = client.submitForm("/profiles/${profile.id}/goal", parameters { append("goalId", "python-data") }).bodyAsText()
+
+        html shouldContain "Path change summary"
+        html shouldContain """<input type="hidden" name="back" value="/profiles/${profile.id}/path">"""
+    }
+}
+package beyond
+
+import io.kotest.assertions.withClue
+import io.kotest.matchers.doubles.plusOrMinus
+import io.kotest.matchers.doubles.shouldBeGreaterThanOrEqual
+import io.kotest.matchers.shouldBe
+import org.junit.jupiter.api.Test
+
+class ThemeTest {
+    @Test
+    fun `contrast ratio follows the WCAG formula`() {
+        contrastRatio("#000000", "#ffffff") shouldBe (21.0 plusOrMinus 0.01)
+        contrastRatio("#777777", "#ffffff") shouldBe (4.48 plusOrMinus 0.01)
+        contrastRatio("#ffffff", "#ffffff") shouldBe (1.0 plusOrMinus 0.01)
+    }
+
+    @Test
+    fun `every text and UI color meets WCAG AA in both modes`() {
+        for (palette in listOf(LIGHT_PALETTE, DARK_PALETTE)) {
+            for (pair in palette.contrastPairs()) {
+                withClue("${palette.name}: ${pair.label}") {
+                    contrastRatio(pair.foreground, pair.background) shouldBeGreaterThanOrEqual pair.minimum
+                }
+            }
+        }
+    }
+}
+# Learning Paths
+
+Helps a person close the distance between the skills they have and the skills a goal needs, using Proxify's skill graph.
+
+## Language
+
+### Profile
+
+**Profile**:
+One person's skills, each with a level and years of experience, plus total years of experience and one goal.
+_Avoid_: User, account, CV
+
+**Level**:
+How well a person knows a skill, from 0 to 4: None, Beginner, Intermediate, Advanced, Expert.
+_Avoid_: Score, rating, seniority
+
+**Skill graph**:
+The taxonomy of skills from `skills.json`, where each skill may have one parent skill.
+_Avoid_: Skill tree, taxonomy, catalog
+
+### Goal
+
+**Goal**:
+What a person wants to reach: a role, a project or a new stack.
+_Avoid_: Target, objective, ambition
+
+**Goal catalog**:
+The curated set of goals, each listing the skills it requires with a target level.
+_Avoid_: Templates, presets
+
+**Free-text goal**:
+A goal the person describes in their own words; Claude maps it onto skills from the skill graph with target levels, and the person reviews the proposal before applying it.
+_Avoid_: Custom goal, AI goal
+
+**Target level**:
+The level a goal requires for one skill.
+_Avoid_: Required level, expected level
+
+### Claude
+
+**Fallback**:
+The deterministic result used when a call to Claude fails, times out or returns an invalid answer, shown with a notice saying why. For a free-text goal it is the nearest catalog goal.
+_Avoid_: Default, degraded mode
+
+### Gap analysis
+
+**Gap**:
+A skill the goal requires where the profile's level is below the target level.
+_Avoid_: Missing skill, deficit
+
+**Gap override**:
+A person's manual decision to add a skill to, or remove one from, their gaps; it outlives recalculation.
+_Avoid_: Custom skill, exception
+
+### Learning path
+
+**Learning path**:
+The ordered steps that close every gap for the current goal.
+_Avoid_: Roadmap, plan, curriculum
+
+**Step**:
+Raising one skill from its current level to its target level.
+_Avoid_: Task, lesson, module
+
+**Done**:
+The state of a step once the profile's level reaches its target level.
+_Avoid_: Completed, finished, passed
+
+**Dropped**:
+The state of a step that a path change made unnecessary; it stays visible in history.
+_Avoid_: Deleted, removed, cancelled
+
+**Next step**:
+The first step on the learning path that is neither done nor dropped.
+
+**Progress**:
+The done steps out of all steps on the learning path that are not dropped.
+_Avoid_: Completion, score
+
+**Goal reached**:
+The state of a learning path once every step that is not dropped is done.
+_Avoid_: Finished, complete
+
+**Path change**:
+A recalculation of the learning path after the goal or a gap override changes, reported as steps kept, added and dropped.
+_Avoid_: Reset, regeneration
+
+**Re-rank**:
+Claude's new order for the open steps of a learning path, to suit the person's background; applied only if it keeps every step and every parent skill before its child, otherwise the order is kept (the fallback).
+_Avoid_: Reprioritize, shuffle
+
+**Open step**:
+A step that is neither done nor dropped.
+
+**Evidence**:
+What a person submits to show they reached a level for a step's skill, such as a link or a description of what they built.
+_Avoid_: Proof, submission
+# Domain Docs
+
+How the engineering skills should consume this repo's domain documentation when exploring the codebase.
+
+## Before exploring, read these
+
+- **`GLOSSARY.md`** at the repo root, or
+- **`GLOSSARY-MAP.md`** at the repo root if it exists: it points at one `GLOSSARY.md` per context. Read each one relevant to the topic.
+- **`docs/adr/`**: read ADRs that touch the area you're about to work in. In multi-context repos, also check `src/<context>/docs/adr/` for context-scoped decisions.
+
+If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
+
+## File structure
+
+Single-context repo (most repos):
+
+```
+/
+├── GLOSSARY.md
+├── docs/adr/
+│   ├── 0001-event-sourced-orders.md
+│   └── 0002-postgres-for-write-model.md
+└── src/
+```
+
+Multi-context repo (presence of `GLOSSARY-MAP.md` at the root):
+
+```
+/
+├── GLOSSARY-MAP.md
+├── docs/adr/                          ← system-wide decisions
+└── src/
+    ├── ordering/
+    │   ├── GLOSSARY.md
+    │   └── docs/adr/                  ← context-specific decisions
+    └── billing/
+        ├── GLOSSARY.md
+        └── docs/adr/
+```
+
+## Use the glossary's vocabulary
+
+When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `GLOSSARY.md`. Don't drift to synonyms the glossary explicitly avoids.
+
+If the concept you need isn't in the glossary yet, that's a signal: either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
+
+## Flag ADR conflicts
+
+If your output contradicts an existing ADR, surface it explicitly rather than silently overriding:
+
+> _Contradicts ADR-0007 (event-sourced orders), but worth reopening because…_
+# Work log
+
+Record the decisions that shaped your solution, and why you made them. Pick real choices you had to weigh, not every small step. Judges and reviewers read this alongside your code, demo and agent files.
+
+Keep it short: a few lines per field is enough. Don't put your name or other personal details in this file.
+
+## Linking decisions to your git history
+
+Every decision must be traceable in your commits. Follow these three rules:
+
+1. **Give each decision an ID**: `D1`, `D2`, `D3`, and so on, in the order you make them.
+2. **Log it when you make it.** Add the entry to this file in the same commit as the first code that carries the decision out, or in an earlier commit. Don't write the log at the end.
+3. **Tag every commit that carries the decision out** with a trailer on the last line of the commit message:
+
+   ```
+   Add retry wrapper for outbound HTTP calls
+
+   Decision: D4
+   ```
+
+   A commit that carries out more than one decision gets one trailer line per decision.
+
+Don't squash, rebase or force-push your history, because that removes the link between this log and your code.
+
+Check your links before you submit:
+
+```
+git log --grep="Decision: D4" --oneline
+git log --oneline -- .worklog/README.md
+```
+
+The first command should list the commits for that decision. The second should show this file growing over the five days, not appearing in one commit at the end.
+
+## About your build
+
+| | |
+|---|---|
+| Stack you built in | Kotlin (Ktor, kotlinx.html, Exposed, Flyway, PostgreSQL) |
+| Interface (API, CLI, UI, other) | Server-rendered web UI over a JSON API |
+| Coding agent(s) and model(s) | Claude Code, Claude Opus 5.5 |
+| LLM used in the agent feature | Claude Haiku 5.5 (`claude-haiku-5-5`), configurable |
+| Extensions built, if any | Goal interpreter, step coach, evidence assessor, path re-ranker (#11) |
+
+## Decisions
+
+### D1. Build in Kotlin with Ktor and kotlinx.html
+
+- **When:** day 1
+- **Area:** architecture
+- **Context:** pick one assigned stack; idiomatic code is scored and only ~24h remain.
+- **Options considered:** Go (stdlib); Python (FastAPI); Kotlin (Ktor or Spring Boot); Rust (Axum).
+- **Choice:** Kotlin with Ktor, kotlinx.html for views, kotlinx.serialization for JSON.
+- **Why:** Ktor is the Kotlin-native, coroutine-first option; the HTML DSL keeps views type-safe and in Kotlin. Spring Boot was rejected as reading like Java-in-Kotlin. Trade-off: Gradle/JVM setup cost.
+- **Agent's role:** agent recommended Go; I overruled it and chose Kotlin, then picked Ktor from the agent's Kotlin shortlist.
+- **Commits:** aa1c447 (walking skeleton, #2), plus its review fixes
+- **Looking back:** to fill in at the end.
+
+### D2. Server-rendered web UI over a JSON API
+
+- **When:** day 1
+- **Area:** interface
+- **Context:** the 3-minute video must show all five capabilities on screen.
+- **Options considered:** web UI; JSON API only; CLI.
+- **Choice:** HTML pages rendered by the server, backed by JSON endpoints; no SPA framework.
+- **Why:** demos clearly and keeps all code in one stack. Trade-off: less interactive than an SPA.
+- **Agent's role:** agent proposed it; I accepted.
+- **Commits:** aa1c447 (walking skeleton, #2), plus its review fixes
+- **Looking back:** to fill in at the end.
+
+### D3. PostgreSQL in Docker, accessed with Exposed and Flyway; profiles without auth
+
+- **When:** day 1
+- **Area:** data
+- **Context:** profiles, gaps and paths must be stored; judges must run it locally.
+- **Options considered:** SQLite file; in-memory + JSON; PostgreSQL in Docker. For access: Exposed, jOOQ, plain JDBC.
+- **Choice:** PostgreSQL via `docker compose up db`, Exposed DSL, Flyway migrations. Several seeded profiles picked from a list, no login.
+- **Why:** Postgres is the realistic production choice; Exposed is the idiomatic Kotlin pairing; Flyway keeps schema in plain SQL. Auth isn't scored. Trade-off: Docker is required to run it.
+- **Agent's role:** agent recommended SQLite; I overruled it in favour of Postgres. Agent's Exposed + Flyway pick accepted.
+- **Commits:** aa1c447 (walking skeleton, #2), plus its review fixes
+- **Looking back:** to fill in at the end.
+
+### D4. Hybrid goal catalog: curated goals as source of truth, LLM for free-text goals
+
+- **When:** day 1
+- **Area:** data / agent
+- **Context:** `skills.json` is only a parent/child taxonomy; nothing says which skills a role, project or stack needs.
+- **Options considered:** curated catalog only; LLM only; hybrid.
+- **Choice:** ~6 curated goals (2 roles, 2 projects, 2 new stacks) listing graph skill IDs and target levels; the LLM maps free-text goals onto graph IDs and falls back to the nearest catalog goal.
+- **Why:** gap analysis stays deterministic and grounded in the graph even when the LLM fails. Trade-off: catalog curation is manual. See `docs/adr/0001-hybrid-goal-catalog.md`.
+- **Agent's role:** agent surfaced that the graph has no goal mapping and proposed the hybrid; I accepted.
+- **Commits:** 7fbee25 (goal catalog and gaps, #3), de0557f (free-text goals with catalog fallback, #8), plus their review fixes
+- **Looking back:** to fill in at the end.
+
+### D5. Levels 0–4 with years; a gap is any skill below its target level
+
+- **When:** day 1
+- **Area:** domain
+- **Context:** the profile must store levels and experience; gap analysis needs a rule.
+- **Options considered:** named levels only; 0–4 plus years per skill; 1–10 score. Gap = missing only, or below target.
+- **Choice:** level 0–4 (None to Expert) and years per skill, total years on the profile. A gap is current level < target level. Manual add/remove are stored as gap overrides that survive recalculation.
+- **Why:** levels make partial knowledge count; overrides cover "additional skills can be added or removed". Trade-off: self-assessed levels are subjective.
+- **Agent's role:** agent proposed; I accepted.
+- **Commits:** 7fbee25 (gap rule, #3), plus its review fixes; gap overrides (#4)
+- **Looking back:** to fill in at the end.
+
+### D6. Path order: parent before child, then smallest gaps first
+
+- **When:** day 1
+- **Area:** domain
+- **Context:** the graph has no prerequisite edges, so the order must come from somewhere.
+- **Options considered:** parent-first + quick wins; LLM decides; catalog order.
+- **Choice:** one step per gap skill; parent skills before their children (SQL before PostgreSQL), then smaller level gaps first. The LLM re-ranker may reorder but never breaks parent-first.
+- **Why:** the only structure the graph offers is the hierarchy; quick wins give early progress. Trade-off: no real prerequisites across trees.
+- **Agent's role:** agent proposed; I accepted.
+- **Commits:** 2c594b3 (learning path with next step, #5), bc4242c (path re-ranker keeps parent-first, #11), plus their review fixes
+- **Looking back:** to fill in at the end.
+
+### D7. A step is done when the profile level reaches the target; evidence raises it
+
+- **When:** day 1
+- **Area:** domain / agent
+- **Context:** the progress check must tell when a step is done.
+- **Options considered:** manual tick; self-reported level only; level rule plus LLM-assessed evidence.
+- **Choice:** done = profile level ≥ target. The user can submit evidence that the LLM assesses to propose a new level; on LLM failure the user self-reports.
+- **Why:** one deterministic rule, with the LLM as an assistant rather than the judge of record.
+- **Agent's role:** agent proposed; I accepted.
+- **Commits:** f56b1d2 (progress check, #6): done rule, next step, progress and goal reached; evidence pending
+- **Looking back:** to fill in at the end.
+
+### D8. Path changes recompute and show a diff; dropped steps are kept
+
+- **When:** day 1
+- **Area:** domain
+- **Context:** the progress check must say what happens if the path changes.
+- **Options considered:** recompute + diff; regenerate from scratch.
+- **Choice:** recompute on goal change or override; done steps that still apply stay done, unneeded steps are marked dropped, new ones inserted. UI shows kept/added/dropped and the new next step.
+- **Why:** history is preserved and the change is visible on screen. Trade-off: more state than regenerating.
+- **Agent's role:** agent proposed; I accepted.
+- **Commits:** pending
+- **Looking back:** to fill in at the end.
+
+### D9. Claude Haiku via the Anthropic Java SDK, with a guarded fallback on every call
+
+- **When:** day 1
+- **Area:** agent setup
+- **Context:** judges score how the agent feature behaves when an LLM call fails.
+- **Options considered:** Claude; local model (Ollama); OpenAI. Client: official Java SDK or raw Ktor HttpClient. Model: Haiku, Sonnet, Opus.
+- **Choice:** `claude-haiku-5-5` (model set by env var) through the official SDK behind a Kotlin interface. Every call: timeout, schema-checked JSON, unknown skill IDs rejected; any failure falls back to the deterministic result with a visible banner. `FAKE_LLM_FAIL=1` forces failure for the demo. API key from env only, never stored.
+- **Why:** Haiku keeps page loads fast on camera. Trade-off: shallower evidence verdicts; the model can be switched without code changes.
+- **Agent's role:** agent recommended Sonnet; I chose Haiku. Fallback design proposed by the agent and accepted.
+- **Commits:** de0557f (LLM layer and goal interpreter, #8), plus its review fixes
+- **Looking back:** to fill in at the end.
+
+### D10. Four LLM touchpoints, built in a fixed cut order
+
+- **When:** day 1
+- **Area:** agent / scope
+- **Context:** the agent feature must change the experience; time is ~24h.
+- **Options considered:** any subset of goal interpreter, evidence assessor, step coach, path re-ranker.
+- **Choice:** all four, built in that order; if time runs out, cut from the end.
+- **Why:** the first two touch core capabilities; the last two are extras. Trade-off: risk of unfinished extras.
+- **Agent's role:** agent flagged the scope risk and proposed the cut order; I accepted.
+- **Commits:** de0557f (goal interpreter, the first touchpoint, #8); 2d2f725 (step coach, #10); e711173 (evidence assessor); bc4242c (path re-ranker, #11), plus its review fixes
+- **Looking back:** to fill in at the end.
+
+### D11. Tests on pure domain logic, a fake LLM, one Testcontainers smoke test; local run via compose + Gradle
+
+- **When:** day 1
+- **Area:** testing / tooling
+- **Context:** limited time; failure paths must be provable; judges must run it locally.
+- **Options considered:** domain unit tests only; TDD everything; domain tests + fake LLM + one DB integration test. Run: all in compose, or compose for DB and Gradle for the app.
+- **Choice:** unit tests on gap/path/progress logic, fake LLM for failure paths, one Testcontainers Postgres test. `docker compose up db` then `./gradlew run`.
+- **Why:** covers the logic judges care about at low cost; a fast dev loop. Trade-off: thin UI coverage.
+- **Agent's role:** agent proposed; I accepted.
+- **Commits:** aa1c447 (walking skeleton, #2), plus its review fixes
+- **Looking back:** to fill in at the end.
+
+## Anything else
+
+Built in a new repository with the kit copied in as the first commit. The decisions above were settled in one design interview with the coding agent before any code was written.
+0001-hybrid-goal-catalog.md
