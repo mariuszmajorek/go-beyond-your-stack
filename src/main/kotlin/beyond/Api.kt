@@ -17,6 +17,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class GoalRequest(val goalId: String)
 @Serializable data class InterpretGoalRequest(val text: String)
 @Serializable data class FreeTextGoalRequest(val name: String, val requirements: List<Requirement>)
+@Serializable data class AddedGapRequest(val targetLevel: Int)
 
 /** JSON API: the same profile operations as the HTML pages. */
 fun Route.apiRoutes(service: LearningService) = route("/api") {
@@ -54,9 +55,23 @@ fun Route.apiRoutes(service: LearningService) = route("/api") {
                 val request = call.receive<FreeTextGoalRequest>()
                 call.respond(service.applyFreeTextGoal(call.profileId(), request.name, request.requirements))
             }
+            put("/added-gaps/{skillId}") {
+                val request = call.receive<AddedGapRequest>()
+                call.respond(service.addGap(call.profileId(), call.skillId(), request.targetLevel))
+            }
+            put("/removed-gaps/{skillId}") {
+                call.respond(service.removeGap(call.profileId(), call.skillId()))
+            }
+            delete("/gap-overrides/{skillId}") {
+                call.respond(service.undoGapOverride(call.profileId(), call.skillId()))
+            }
             get("/gaps") {
                 val id = call.profileId()
                 call.respond(service.gapAnalysis(id) ?: throw NotFoundException("Profile $id has no goal yet"))
+            }
+            get("/path") {
+                val id = call.profileId()
+                call.respond(service.learningPath(id) ?: throw NotFoundException("Profile $id has no goal yet"))
             }
         }
     }

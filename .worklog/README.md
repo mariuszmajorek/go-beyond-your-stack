@@ -100,7 +100,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** level 0–4 (None to Expert) and years per skill, total years on the profile. A gap is current level < target level. Manual add/remove are stored as gap overrides that survive recalculation.
 - **Why:** levels make partial knowledge count; overrides cover "additional skills can be added or removed". Trade-off: self-assessed levels are subjective.
 - **Agent's role:** agent proposed; I accepted.
-- **Commits:** 7fbee25 (gap rule, #3), plus its review fixes; gap overrides pending (#4)
+- **Commits:** 7fbee25 (gap rule, #3), plus its review fixes; gap overrides (#4)
 - **Looking back:** to fill in at the end.
 
 ### D6. Path order: parent before child, then smallest gaps first
@@ -112,7 +112,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** one step per gap skill; parent skills before their children (SQL before PostgreSQL), then smaller level gaps first. The LLM re-ranker may reorder but never breaks parent-first.
 - **Why:** the only structure the graph offers is the hierarchy; quick wins give early progress. Trade-off: no real prerequisites across trees.
 - **Agent's role:** agent proposed; I accepted.
-- **Commits:** pending
+- **Commits:** 2c594b3 (learning path with next step, #5), plus its review fixes
 - **Looking back:** to fill in at the end.
 
 ### D7. A step is done when the profile level reaches the target; evidence raises it

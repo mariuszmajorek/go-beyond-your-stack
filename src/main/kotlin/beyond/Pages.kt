@@ -26,6 +26,7 @@ import kotlinx.html.label
 import kotlinx.html.li
 import kotlinx.html.main
 import kotlinx.html.meta
+import kotlinx.html.ol
 import kotlinx.html.optGroup
 import kotlinx.html.option
 import kotlinx.html.p
@@ -97,8 +98,7 @@ fun Route.pageRoutes(service: LearningService) {
         val id = call.profileId()
         val form = call.receiveParameters()
         call.formAction("/profiles/$id") {
-            val skillId = form["skillId"]?.toIntOrNull() ?: invalid("Pick a skill from the skill graph")
-            service.setSkill(id, skillId, form.int("level"), form.int("years"))
+            service.setSkill(id, form.skillId(), form.int("level"), form.int("years"))
             "/profiles/$id"
         }
     }
@@ -141,6 +141,36 @@ fun Route.pageRoutes(service: LearningService) {
         }
     }
 
+    post("/profiles/{id}/added-gaps") {
+        val id = call.profileId()
+        val form = call.receiveParameters()
+        call.formAction("/profiles/$id") {
+            service.addGap(id, form.skillId(), form.int("targetLevel", label = "Target level"))
+            "/profiles/$id"
+        }
+    }
+
+    post("/profiles/{id}/removed-gaps/{skillId}") {
+        val id = call.profileId()
+        call.formAction("/profiles/$id") {
+            service.removeGap(id, call.skillId())
+            "/profiles/$id"
+        }
+    }
+
+    post("/profiles/{id}/gap-overrides/{skillId}/undo") {
+        val id = call.profileId()
+        call.formAction("/profiles/$id") {
+            service.undoGapOverride(id, call.skillId())
+            "/profiles/$id"
+        }
+    }
+
+    get("/profiles/{id}/path") {
+        val profile = service.getProfile(call.profileId())
+        call.respondHtml { pathPage(service.graph, profile, service.learningPath(profile.id)) }
+    }
+
     post("/profiles/{id}/skills/{skillId}/delete") {
         val id = call.profileId()
         call.formAction("/profiles/$id") {
@@ -152,8 +182,10 @@ fun Route.pageRoutes(service: LearningService) {
 
 private fun invalid(message: String): Nothing = throw ValidationException(message)
 
-private fun Parameters.int(name: String): Int =
-    this[name]?.trim()?.toIntOrNull() ?: invalid("${name.replaceFirstChar { it.uppercase() }} must be a number")
+private fun Parameters.int(name: String, label: String = name.replaceFirstChar { it.uppercase() }): Int =
+    this[name]?.trim()?.toIntOrNull() ?: invalid("$label must be a number")
+
+private fun Parameters.skillId(): Int = this["skillId"]?.toIntOrNull() ?: invalid("Pick a skill from the skill graph")
 
 private fun RoutingCall.error(): String? = request.queryParameters["error"]
 
@@ -215,17 +247,7 @@ private fun HTML.profilePage(graph: SkillGraph, profile: Profile, analysis: GapA
 
     h2 { +"Add a skill" }
     form("/profiles/${profile.id}/skills", method = FormMethod.post) {
-        select {
-            name = "skillId"; required = true
-            option { value = ""; +"Choose a skill…" }
-            for ((root, members) in graph.byRoot()) {
-                optGroup(root.name) {
-                    for ((skill, depth) in members) {
-                        option { value = skill.id.toString(); +("  ".repeat(depth) + skill.name) }
-                    }
-                }
-            }
-        }
+        skillSelect(graph)
         levelSelect(2)
         input(InputType.number, name = "years") { min = "0"; value = "1"; placeholder = "Years" }
         button { +"Add" }
@@ -235,25 +257,98 @@ private fun HTML.profilePage(graph: SkillGraph, profile: Profile, analysis: GapA
 private fun FlowContent.gapAnalysisSection(graph: SkillGraph, profile: Profile, analysis: GapAnalysis) {
     p {
         strong { +analysis.goal.name }; +" (${analysis.goal.kind.label}) · "
-        a("/profiles/${profile.id}/goals") { +"Change goal" }
+        a("/profiles/${profile.id}/goals") { +"Change goal" }; +" · "
+        a("/profiles/${profile.id}/path") { +"Learning path" }
     }
-    requiredSkillTable(graph, "Gaps", analysis.gaps, ifEmpty = "No gaps: every required skill is at its target level.")
-    requiredSkillTable(graph, "Met", analysis.met, ifEmpty = "None yet.")
+    requiredSkillTable(graph, profile, "Gaps", analysis.gaps, ifEmpty = "No gaps: every required skill is at its target level.", canRemove = true)
+    requiredSkillTable(graph, profile, "Met", analysis.met, ifEmpty = "None yet.", canRemove = false)
+    if (analysis.removed.isNotEmpty()) {
+        requiredSkillTable(graph, profile, "Removed by you", analysis.removed, ifEmpty = "", canRemove = false)
+    }
+
+    val shown = (analysis.gaps + analysis.met + analysis.removed).map { it.skillId }.toSet()
+    val dormant = profile.removedSkillIds - shown
+    if (dormant.isNotEmpty()) {
+        p { +"Also removed, applying if a later goal requires them:" }
+        ul {
+            for (skillId in dormant) li { +graph.label(skillId); +" "; undoButton(profile.id, skillId) }
+        }
+    }
+
+    h3 { +"Add a gap" }
+    p { +"Any skill from the skill graph, with the level you want to reach. It stays when you change goal." }
+    form("/profiles/${profile.id}/added-gaps", method = FormMethod.post) {
+        skillSelect(graph)
+        select {
+            name = "targetLevel"
+            for (level in TARGET_LEVELS) option { value = level.toString(); selected = level == 3; +LEVEL_NAMES[level] }
+        }
+        button { +"Add gap" }
+    }
 }
 
-private fun FlowContent.requiredSkillTable(graph: SkillGraph, heading: String, skills: List<RequiredSkill>, ifEmpty: String) {
+/** Required skills in a table; a row the person overrode offers Undo, and with [canRemove] every row offers Remove. */
+private fun FlowContent.requiredSkillTable(
+    graph: SkillGraph,
+    profile: Profile,
+    heading: String,
+    skills: List<RequiredSkill>,
+    ifEmpty: String,
+    canRemove: Boolean,
+) {
     h3 { +"$heading (${skills.size})" }
     if (skills.isEmpty()) {
         p { +ifEmpty }
         return
     }
     table {
-        thead { tr { th { +"Skill" }; th { +"Current level" }; th { +"Target level" } } }
+        thead { tr { th { +"Skill" }; th { +"Current level" }; th { +"Target level" }; th { } } }
         for (skill in skills) {
+            val overridden = profile.hasGapOverride(skill.skillId)
             tr {
-                td { +graph.label(skill.skillId) }
+                td { +graph.label(skill.skillId); if (overridden) { +" "; span("kind") { +"overridden" } } }
                 td { +LEVEL_NAMES[skill.currentLevel] }
                 td { +LEVEL_NAMES[skill.targetLevel] }
+                td {
+                    if (canRemove) {
+                        form("/profiles/${profile.id}/removed-gaps/${skill.skillId}", method = FormMethod.post) {
+                            style = "display:inline"
+                            button { +"Remove" }
+                        }
+                    }
+                    if (overridden) undoButton(profile.id, skill.skillId)
+                }
+            }
+        }
+    }
+}
+
+/** Undoes the profile's gap override for one skill, so the goal decides again. */
+private fun FlowContent.undoButton(profileId: Long, skillId: Int) =
+    form("/profiles/$profileId/gap-overrides/$skillId/undo", method = FormMethod.post) {
+        style = "display:inline"
+        button { +"Undo" }
+    }
+
+private fun HTML.pathPage(graph: SkillGraph, profile: Profile, path: LearningPath?) = page("Learning path", error = null) {
+    p { a("/profiles/${profile.id}") { +"← ${profile.name}" } }
+    h1 { +"Learning path" }
+    if (path == null) {
+        p { +"No goal yet. "; a("/profiles/${profile.id}/goals") { +"Choose a goal" } }
+        return@page
+    }
+    p { +"For "; strong { +path.goal.name }; +" (${path.goal.kind.label}). Parent skills come first, then the smallest level gaps." }
+    if (path.steps.isEmpty()) {
+        p { +"No steps: every required skill is at its target level." }
+        return@page
+    }
+    ol("path") {
+        for (step in path.steps) {
+            val isNext = step == path.nextStep
+            li(if (isNext) "next" else null) {
+                strong { +graph.label(step.skillId) }
+                +" ${LEVEL_NAMES[step.fromLevel]} → ${LEVEL_NAMES[step.targetLevel]}"
+                if (isNext) { +" "; span("badge") { +"Next step" } }
             }
         }
     }
@@ -288,6 +383,18 @@ private fun HTML.goalPickerPage(graph: SkillGraph, catalog: GoalCatalog, profile
             }
         }
     }
+
+private fun FlowContent.skillSelect(graph: SkillGraph) = select {
+    name = "skillId"; required = true
+    option { value = ""; +"Choose a skill…" }
+    for ((root, members) in graph.byRoot()) {
+        optGroup(root.name) {
+            for ((skill, depth) in members) {
+                option { value = skill.id.toString(); +("  ".repeat(depth) + skill.name) }
+            }
+        }
+    }
+}
 
 private fun HTML.goalProposalPage(graph: SkillGraph, profile: Profile, interpretation: GoalInterpretation) =
     page("Review your goal", error = null) {
@@ -388,6 +495,9 @@ private fun HTML.page(heading: String, error: String?, content: FlowContent.() -
                 .goal { border: 1px solid #ddd; border-radius: 4px; padding: 0 1rem; margin-bottom: 1rem; }
                 .kind { font-size: .8rem; font-weight: normal; background: #eef; padding: .1rem .4rem; border-radius: 4px; }
                 .notice { background: #fff6dd; border: 1px solid #e8c766; padding: .5rem .75rem; border-radius: 4px; }
+                .path li { padding: .4rem .5rem; margin-bottom: .25rem; border-radius: 4px; }
+                .path li.next { background: #e8f4ea; border: 1px solid #8cc79a; }
+                .badge { font-size: .8rem; background: #2e7d32; color: #fff; padding: .1rem .4rem; border-radius: 4px; }
                 .error { background: #fde8e8; border: 1px solid #f5a3a3; padding: .5rem .75rem; border-radius: 4px; }
                 """.trimIndent()
             }

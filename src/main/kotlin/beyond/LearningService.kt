@@ -51,15 +51,18 @@ class LearningService(
         return profile.copy(skills = profile.skills.filterNot { it.skillId == skillId }).also(profiles::save)
     }
 
-    /** Makes [goalId] the profile's goal, replacing any earlier one. */
+    /** Makes [goalId] the profile's goal, replacing any earlier one, and builds a fresh learning path for it. */
     fun chooseGoal(profileId: Long, goalId: String): Profile {
         val goal = catalog[goalId] ?: throw ValidationException("Goal $goalId is not in the goal catalog")
-        return getProfile(profileId).copy(goalId = goal.id, freeTextGoal = null).also(profiles::save)
+        val profile = getProfile(profileId)
+        val path = buildPath(analyzeGaps(profile, goal).gaps, graph)
+        return profile.copy(goalId = goal.id, freeTextGoal = null, path = path).also(profiles::save)
     }
 
     /**
-     * Makes a reviewed goal proposal the profile's goal, replacing any earlier one. The proposal comes back from
-     * the person, who may have edited it, so it is checked against the skill graph again.
+     * Makes a reviewed goal proposal the profile's goal, replacing any earlier one, and builds a fresh learning path
+     * for it. The proposal comes back from the person, who may have edited it, so it is checked against the skill
+     * graph again.
      */
     fun applyFreeTextGoal(profileId: Long, name: String, requirements: List<Requirement>): Profile {
         val trimmed = name.trim()
@@ -67,7 +70,10 @@ class LearningService(
         if (requirements.isEmpty()) throw ValidationException("A goal needs at least one skill")
         val problems = graph.problemsWithGoal(requirements)
         if (problems.isNotEmpty()) throw ValidationException("This goal can't be applied: ${problems.joinToString("; ")}")
-        return getProfile(profileId).copy(goalId = null, freeTextGoal = freeTextGoal(trimmed, requirements)).also(profiles::save)
+        val goal = freeTextGoal(trimmed, requirements)
+        val profile = getProfile(profileId)
+        val path = buildPath(analyzeGaps(profile, goal).gaps, graph)
+        return profile.copy(goalId = null, freeTextGoal = goal, path = path).also(profiles::save)
     }
 
     /** Proposes a goal for [text], the person's own words; nothing is stored until they apply it. */
@@ -77,12 +83,58 @@ class LearningService(
         return goalInterpreter.interpret(trimmed)
     }
 
+    /** Makes [skillId] a required skill with [targetLevel], replacing any earlier override for it. */
+    fun addGap(profileId: Long, skillId: Int, targetLevel: Int): Profile {
+        requireInGraph(skillId)
+        if (targetLevel !in TARGET_LEVELS) {
+            throw ValidationException("Target level must be between ${TARGET_LEVELS.first} and ${TARGET_LEVELS.last}, got $targetLevel")
+        }
+        return replaceGapOverride(profileId, GapOverride.Added(skillId, targetLevel))
+    }
+
+    /** Takes [skillId] out of the gaps, replacing any earlier override for it. */
+    fun removeGap(profileId: Long, skillId: Int): Profile {
+        requireInGraph(skillId)
+        return replaceGapOverride(profileId, GapOverride.Removed(skillId))
+    }
+
+    /**
+     * Drops the profile's override for [skillId], if any, so the goal decides again. Not checked against the skill
+     * graph, so an override for a skill the graph has since lost can still be undone.
+     */
+    fun undoGapOverride(profileId: Long, skillId: Int): Profile {
+        val profile = getProfile(profileId)
+        return profile.copy(gapOverrides = profile.gapOverrides.filterNot { it.skillId == skillId }).also(profiles::save)
+    }
+
+    private fun replaceGapOverride(profileId: Long, gapOverride: GapOverride): Profile {
+        val profile = getProfile(profileId)
+        val overrides = profile.gapOverrides.filterNot { it.skillId == gapOverride.skillId } + gapOverride
+        return profile.copy(gapOverrides = overrides).also(profiles::save)
+    }
+
     /** The profile's gaps and met skills for its goal, or null while it has no goal. */
     fun gapAnalysis(profileId: Long): GapAnalysis? {
         val profile = getProfile(profileId)
-        val goal = profile.freeTextGoal ?: profile.goalId?.let { catalog[it] } ?: return null
+        val goal = goalOf(profile) ?: return null
         return analyzeGaps(profile, goal)
     }
+
+    /**
+     * The profile's stored learning path with its next step, or null while it has no goal. A goal chosen before
+     * paths were stored has no steps yet: its path is built and stored on first read.
+     */
+    fun learningPath(profileId: Long): LearningPath? {
+        var profile = getProfile(profileId)
+        val goal = goalOf(profile) ?: return null
+        if (profile.path.isEmpty()) {
+            val path = buildPath(analyzeGaps(profile, goal).gaps, graph)
+            if (path.isNotEmpty()) profile = profile.copy(path = path).also(profiles::save)
+        }
+        return LearningPath(goal, profile.path, profile.path.nextStep())
+    }
+
+    private fun goalOf(profile: Profile): Goal? = profile.freeTextGoal ?: profile.goalId?.let { catalog[it] }
 
     private fun requireInGraph(skillId: Int) {
         if (skillId !in graph) throw ValidationException("Skill $skillId is not in the skill graph")

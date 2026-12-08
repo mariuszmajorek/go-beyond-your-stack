@@ -26,13 +26,28 @@ data class RequiredSkill(val skillId: Int, val currentLevel: Int, val targetLeve
     val isGap: Boolean get() = currentLevel < targetLevel
 }
 
-/** The profile's goal split into gaps (below target level) and met skills, both in the goal's order. */
+/**
+ * The profile's goal split into gaps (below target level), met skills, and required skills the person removed
+ * from their gaps, each in the goal's order.
+ */
 @Serializable
-data class GapAnalysis(val goal: Goal, val gaps: List<RequiredSkill>, val met: List<RequiredSkill>)
+data class GapAnalysis(
+    val goal: Goal,
+    val gaps: List<RequiredSkill>,
+    val met: List<RequiredSkill>,
+    val removed: List<RequiredSkill>,
+)
 
-/** Compares a profile with a goal. A skill the profile doesn't have counts as level 0. */
+/**
+ * Compares a profile with a goal, after the profile's gap overrides. A skill the profile doesn't have counts as
+ * level 0. An added skill takes its target level from the override, after the goal's own skills; a removed skill
+ * is set aside in [GapAnalysis.removed].
+ */
 fun analyzeGaps(profile: Profile, goal: Goal): GapAnalysis {
-    val required = goal.requirements.map { RequiredSkill(it.skillId, profile.levelOf(it.skillId), it.targetLevel) }
-    val (gaps, met) = required.partition { it.isGap }
-    return GapAnalysis(goal, gaps, met)
+    val targets = goal.requirements.associate { it.skillId to it.targetLevel } +
+        profile.addedGaps.associate { it.skillId to it.targetLevel }
+    val required = targets.map { (skillId, target) -> RequiredSkill(skillId, profile.levelOf(skillId), target) }
+    val (removed, kept) = required.partition { it.skillId in profile.removedSkillIds }
+    val (gaps, met) = kept.partition { it.isGap }
+    return GapAnalysis(goal, gaps, met, removed)
 }

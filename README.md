@@ -59,7 +59,7 @@ export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock
 
 ## JSON API
 
-Every operation the pages offer is also available as JSON. Errors come back as `{"error": "..."}`, with status 400 for invalid input and 404 for a missing profile (or for gaps on a profile with no goal yet).
+Every operation the pages offer is also available as JSON. Errors come back as `{"error": "..."}`, with status 400 for invalid input and 404 for a missing profile (or for gaps or a path on a profile with no goal yet).
 
 | Method and path | Body | Does |
 |---|---|---|
@@ -74,7 +74,15 @@ Every operation the pages offer is also available as JSON. Errors come back as `
 | `PUT /api/profiles/{id}/goal` | `{"goalId": "go-backend"}` | Chooses the profile's goal, replacing any earlier one |
 | `POST /api/goals/interpret` | `{"text": "..."}` | Proposes a goal for free text: `source` is `llm`, or `fallback` with the nearest catalog goal and a `notice` saying why. Nothing is stored |
 | `PUT /api/profiles/{id}/free-text-goal` | `{"name": "...", "requirements": [{"skillId": 52, "targetLevel": 3}]}` | Applies a reviewed proposal as the profile's goal, replacing any earlier one |
-| `GET /api/profiles/{id}/gaps` | | Gap analysis for the profile's goal: `gaps` (below target level) and `met` |
+| `GET /api/profiles/{id}/gaps` | | Gap analysis for the profile's goal, after gap overrides: `gaps` (below target level), `met`, and `removed` (required skills the person removed) |
+| `PUT /api/profiles/{id}/added-gaps/{skillId}` | `{"targetLevel": 2}` | Gap override: makes any skill from the skill graph a required skill with this target level (1–4) |
+| `PUT /api/profiles/{id}/removed-gaps/{skillId}` | | Gap override: takes the skill out of the gaps |
+| `DELETE /api/profiles/{id}/gap-overrides/{skillId}` | | Undoes the skill's override, back to the goal's default |
+| `GET /api/profiles/{id}/path` | | The learning path for the profile's goal: ordered `steps` (skill, from level, target level, state) and the `nextStep` |
+
+A profile keeps at most one gap override per skill (`gapOverrides` on the profile). Overrides are kept when the goal changes, and a removed skill stays removed if a later goal requires it.
+
+Choosing a goal builds and stores the learning path: one step per gap, a parent skill before its child (also across a level of the graph that is not a gap), then the smaller level gap first, then by skill name.
 
 The goal catalog ships in `src/main/resources/goals.json`. The app refuses to start if a goal names a skill ID that is not in the skill graph, or a target level outside 1–4.
 
