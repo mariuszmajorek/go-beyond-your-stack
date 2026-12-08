@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test
 
 class LearningServiceTest {
     private val graph = SkillGraph.load()
-    private val service = LearningService(InMemoryProfileRepository(), graph)
+    private val service = LearningService(InMemoryProfileRepository(), graph, GoalCatalog.load(graph))
 
     @Test
     fun `a profile created by name appears in the profile list`() {
@@ -88,5 +88,39 @@ class LearningServiceTest {
             "Demo: React frontend developer",
         )
         service.listProfiles().forEach { it.skills.isNotEmpty() shouldBe true }
+    }
+
+    @Test
+    fun `a profile has no goal and no gap analysis until one is chosen`() {
+        val profile = service.createProfile("Backend dev")
+
+        service.getProfile(profile.id).goalId shouldBe null
+        service.gapAnalysis(profile.id) shouldBe null
+    }
+
+    @Test
+    fun `choosing a goal replaces the previous one`() {
+        val profile = service.createProfile("Backend dev")
+
+        service.chooseGoal(profile.id, "go-backend")
+        service.chooseGoal(profile.id, "devops-engineer")
+
+        service.getProfile(profile.id).goalId shouldBe "devops-engineer"
+        service.gapAnalysis(profile.id)!!.goal.name shouldBe "DevOps engineer"
+    }
+
+    @Test
+    fun `goals not in the goal catalog are rejected`() {
+        val profile = service.createProfile("Backend dev")
+        service.chooseGoal(profile.id, "go-backend")
+
+        shouldThrow<ValidationException> { service.chooseGoal(profile.id, "astronaut") }
+        service.getProfile(profile.id).goalId shouldBe "go-backend"
+    }
+
+    @Test
+    fun `the goal catalog has two roles, two projects and two new stacks`() {
+        service.catalog.goals.groupingBy { it.kind }.eachCount() shouldBe
+            mapOf(GoalKind.ROLE to 2, GoalKind.PROJECT to 2, GoalKind.NEW_STACK to 2)
     }
 }

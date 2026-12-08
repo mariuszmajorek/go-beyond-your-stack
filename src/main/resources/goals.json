@@ -1,0 +1,85 @@
+[
+  {
+    "id": "fullstack-typescript",
+    "name": "Full-stack TypeScript developer",
+    "kind": "role",
+    "requirements": [
+      { "skillId": 26, "targetLevel": 3 },
+      { "skillId": 9, "targetLevel": 3 },
+      { "skillId": 33, "targetLevel": 3 },
+      { "skillId": 377, "targetLevel": 3 },
+      { "skillId": 92, "targetLevel": 2 },
+      { "skillId": 14, "targetLevel": 2 },
+      { "skillId": 13, "targetLevel": 2 },
+      { "skillId": 233, "targetLevel": 3 }
+    ]
+  },
+  {
+    "id": "devops-engineer",
+    "name": "DevOps engineer",
+    "kind": "role",
+    "requirements": [
+      { "skillId": 177, "targetLevel": 3 },
+      { "skillId": 204, "targetLevel": 3 },
+      { "skillId": 97, "targetLevel": 2 },
+      { "skillId": 13, "targetLevel": 3 },
+      { "skillId": 88, "targetLevel": 3 },
+      { "skillId": 152, "targetLevel": 3 },
+      { "skillId": 17, "targetLevel": 3 },
+      { "skillId": 1183, "targetLevel": 3 }
+    ]
+  },
+  {
+    "id": "rag-assistant",
+    "name": "Build a RAG assistant over company documents",
+    "kind": "project",
+    "requirements": [
+      { "skillId": 75, "targetLevel": 3 },
+      { "skillId": 430, "targetLevel": 2 },
+      { "skillId": 1336, "targetLevel": 2 },
+      { "skillId": 1319, "targetLevel": 3 },
+      { "skillId": 612, "targetLevel": 2 },
+      { "skillId": 559, "targetLevel": 3 },
+      { "skillId": 14, "targetLevel": 2 },
+      { "skillId": 13, "targetLevel": 2 }
+    ]
+  },
+  {
+    "id": "flutter-mobile-app",
+    "name": "Ship a cross-platform mobile app",
+    "kind": "project",
+    "requirements": [
+      { "skillId": 388, "targetLevel": 2 },
+      { "skillId": 186, "targetLevel": 3 },
+      { "skillId": 42, "targetLevel": 3 },
+      { "skillId": 139, "targetLevel": 2 },
+      { "skillId": 377, "targetLevel": 2 },
+      { "skillId": 233, "targetLevel": 2 }
+    ]
+  },
+  {
+    "id": "go-backend",
+    "name": "Go for backend services",
+    "kind": "new_stack",
+    "requirements": [
+      { "skillId": 52, "targetLevel": 3 },
+      { "skillId": 377, "targetLevel": 3 },
+      { "skillId": 92, "targetLevel": 3 },
+      { "skillId": 14, "targetLevel": 3 },
+      { "skillId": 13, "targetLevel": 3 },
+      { "skillId": 71, "targetLevel": 2 }
+    ]
+  },
+  {
+    "id": "python-data",
+    "name": "Python data stack",
+    "kind": "new_stack",
+    "requirements": [
+      { "skillId": 75, "targetLevel": 3 },
+      { "skillId": 173, "targetLevel": 3 },
+      { "skillId": 167, "targetLevel": 2 },
+      { "skillId": 92, "targetLevel": 3 },
+      { "skillId": 315, "targetLevel": 2 }
+    ]
+  }
+]

@@ -1,5 +1,6 @@
 package beyond
 
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.ktor.client.HttpClient
@@ -21,7 +22,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.testcontainers.postgresql.PostgreSQLContainer
 
-/** The one end-to-end check: JSON API → LearningService → Postgres, with a "restart" in the middle. */
+/** The one end-to-end check: JSON API → LearningService → Postgres (profiles, goal, gaps), with a "restart" in the middle. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ApiSmokeTest {
     private val postgres = PostgreSQLContainer("postgres:17").apply { start() }
@@ -31,13 +32,15 @@ class ApiSmokeTest {
     fun stop() = postgres.stop()
 
     private fun ApplicationTestBuilder.app(): HttpClient {
-        val service = LearningService(PostgresProfileRepository(Db.connect(config)), SkillGraph.load())
+        val service = SkillGraph.load().let { graph ->
+            LearningService(PostgresProfileRepository(Db.connect(config)), graph, GoalCatalog.load(graph))
+        }
         application { module(service) }
         return createClient { install(ContentNegotiation) { json() } }
     }
 
     @Test
-    fun `profile operations go through the JSON API and survive a restart`() {
+    fun `profile and goal operations go through the JSON API and survive a restart`() {
         var id = 0L
         testApplication {
             val client = app()
@@ -59,6 +62,15 @@ class ApiSmokeTest {
             }.status shouldBe HttpStatusCode.OK
             client.delete("/api/profiles/$id/skills/14").status shouldBe HttpStatusCode.OK
 
+            client.get("/api/profiles/$id/gaps").status shouldBe HttpStatusCode.NotFound
+            client.get("/api/goals").body<List<Goal>>().map { it.id } shouldContain "python-data"
+            client.put("/api/profiles/$id/goal") {
+                contentType(ContentType.Application.Json); setBody(mapOf("goalId" to "python-data"))
+            }.status shouldBe HttpStatusCode.OK
+            client.put("/api/profiles/$id/goal") {
+                contentType(ContentType.Application.Json); setBody(mapOf("goalId" to "astronaut"))
+            }.status shouldBe HttpStatusCode.BadRequest
+
             client.put("/api/profiles/$id/skills/92") {
                 contentType(ContentType.Application.Json); setBody(mapOf("level" to 5, "years" to 4))
             }.status shouldBe HttpStatusCode.BadRequest
@@ -75,6 +87,12 @@ class ApiSmokeTest {
             profile.name shouldBe "Smoke dev"
             profile.totalYears shouldBe 6
             profile.skills shouldContainExactly listOf(ProfileSkill(skillId = 92, level = 3, years = 4))
+            profile.goalId shouldBe "python-data"
+
+            val analysis = client.get("/api/profiles/$id/gaps").body<GapAnalysis>()
+            analysis.goal.id shouldBe "python-data"
+            analysis.met shouldContainExactly listOf(RequiredSkill(skillId = 92, currentLevel = 3, targetLevel = 3))
+            analysis.gaps.map { it.skillId } shouldContainExactly listOf(75, 173, 167, 315)
             client.get("/api/profiles").body<List<Profile>>().map { it.id } shouldContainExactly listOf(id)
         }
     }

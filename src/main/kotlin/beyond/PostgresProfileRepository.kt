@@ -18,6 +18,7 @@ import org.jetbrains.exposed.v1.jdbc.update
 private object Profiles : LongIdTable("profiles") {
     val name = text("name")
     val totalYears = integer("total_years").nullable()
+    val goalId = text("goal_id").nullable()
 }
 
 private object ProfileSkills : Table("profile_skills") {
@@ -54,6 +55,7 @@ class PostgresProfileRepository(private val db: Database) : ProfileRepository {
             Profiles.update({ Profiles.id eq profile.id }) {
                 it[name] = profile.name
                 it[totalYears] = profile.totalYears
+                it[goalId] = profile.goalId
             }
             ProfileSkills.deleteWhere { ProfileSkills.profileId eq profile.id }
             ProfileSkills.batchInsert(profile.skills.withIndex()) { (index, skill) ->
@@ -69,7 +71,7 @@ class PostgresProfileRepository(private val db: Database) : ProfileRepository {
     private fun Query.inOrder() = orderBy(ProfileSkills.position to SortOrder.ASC)
 
     private fun ResultRow.toProfile(skills: List<ProfileSkill>) =
-        Profile(this[Profiles.id].value, this[Profiles.name], this[Profiles.totalYears], skills)
+        Profile(this[Profiles.id].value, this[Profiles.name], this[Profiles.totalYears], skills, this[Profiles.goalId])
 
     private fun toSkill(row: ResultRow) =
         ProfileSkill(row[ProfileSkills.skillId], row[ProfileSkills.level].toInt(), row[ProfileSkills.years])

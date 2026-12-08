@@ -14,10 +14,12 @@ import kotlinx.serialization.Serializable
 @Serializable data class CreateProfileRequest(val name: String)
 @Serializable data class TotalYearsRequest(val totalYears: Int?)
 @Serializable data class SkillRequest(val level: Int, val years: Int)
+@Serializable data class GoalRequest(val goalId: String)
 
 /** JSON API: the same profile operations as the HTML pages. */
 fun Route.apiRoutes(service: LearningService) = route("/api") {
     get("/skills") { call.respond(service.graph.skills) }
+    get("/goals") { call.respond(service.catalog.goals) }
 
     route("/profiles") {
         get { call.respond(service.listProfiles()) }
@@ -37,6 +39,14 @@ fun Route.apiRoutes(service: LearningService) = route("/api") {
             }
             delete("/skills/{skillId}") {
                 call.respond(service.removeSkill(call.profileId(), call.skillId()))
+            }
+            put("/goal") {
+                val request = call.receive<GoalRequest>()
+                call.respond(service.chooseGoal(call.profileId(), request.goalId))
+            }
+            get("/gaps") {
+                val id = call.profileId()
+                call.respond(service.gapAnalysis(id) ?: throw NotFoundException("Profile $id has no goal yet"))
             }
         }
     }

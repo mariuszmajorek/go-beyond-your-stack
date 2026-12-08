@@ -19,6 +19,7 @@ import kotlinx.html.button
 import kotlinx.html.form
 import kotlinx.html.h1
 import kotlinx.html.h2
+import kotlinx.html.h3
 import kotlinx.html.head
 import kotlinx.html.input
 import kotlinx.html.label
@@ -28,7 +29,10 @@ import kotlinx.html.meta
 import kotlinx.html.optGroup
 import kotlinx.html.option
 import kotlinx.html.p
+import kotlinx.html.section
 import kotlinx.html.select
+import kotlinx.html.span
+import kotlinx.html.strong
 import kotlinx.html.style
 import kotlinx.html.table
 import kotlinx.html.td
@@ -69,7 +73,7 @@ fun Route.pageRoutes(service: LearningService) {
 
     get("/profiles/{id}") {
         val profile = service.getProfile(call.profileId())
-        call.respondHtml { profilePage(service.graph, profile, call.error()) }
+        call.respondHtml { profilePage(service.graph, profile, service.gapAnalysis(profile.id), call.error()) }
     }
 
     post("/profiles/{id}/total-years") {
@@ -87,6 +91,20 @@ fun Route.pageRoutes(service: LearningService) {
         call.formAction("/profiles/$id") {
             val skillId = form["skillId"]?.toIntOrNull() ?: invalid("Pick a skill from the skill graph")
             service.setSkill(id, skillId, form.int("level"), form.int("years"))
+            "/profiles/$id"
+        }
+    }
+
+    get("/profiles/{id}/goals") {
+        val profile = service.getProfile(call.profileId())
+        call.respondHtml { goalPickerPage(service.graph, service.catalog, profile, call.error()) }
+    }
+
+    post("/profiles/{id}/goal") {
+        val id = call.profileId()
+        val goalId = call.receiveParameters()["goalId"].orEmpty()
+        call.formAction("/profiles/$id/goals") {
+            service.chooseGoal(id, goalId)
             "/profiles/$id"
         }
     }
@@ -117,7 +135,7 @@ private suspend fun RoutingCall.formAction(onError: String, action: () -> String
     respondRedirect(target)
 }
 
-private fun HTML.profilePage(graph: SkillGraph, profile: Profile, error: String?) = page(profile.name, error) {
+private fun HTML.profilePage(graph: SkillGraph, profile: Profile, analysis: GapAnalysis?, error: String?) = page(profile.name, error) {
     p { a("/") { +"← All profiles" } }
     h1 { +profile.name }
 
@@ -128,6 +146,10 @@ private fun HTML.profilePage(graph: SkillGraph, profile: Profile, error: String?
         }
         button { +"Save" }
     }
+
+    h2 { +"Goal" }
+    if (analysis == null) p { +"No goal yet. "; a("/profiles/${profile.id}/goals") { +"Choose a goal" } }
+    else gapAnalysisSection(graph, profile, analysis)
 
     h2 { +"Skills" }
     if (profile.skills.isEmpty()) p { +"No skills yet: add one below." }
@@ -178,6 +200,52 @@ private fun HTML.profilePage(graph: SkillGraph, profile: Profile, error: String?
     }
 }
 
+private fun FlowContent.gapAnalysisSection(graph: SkillGraph, profile: Profile, analysis: GapAnalysis) {
+    p {
+        strong { +analysis.goal.name }; +" (${analysis.goal.kind.label}) · "
+        a("/profiles/${profile.id}/goals") { +"Change goal" }
+    }
+    h3 { +"Gaps (${analysis.gaps.size})" }
+    if (analysis.gaps.isEmpty()) p { +"No gaps: every required skill is at its target level." }
+    else requiredSkillTable(graph, analysis.gaps)
+    h3 { +"Met (${analysis.met.size})" }
+    if (analysis.met.isEmpty()) p { +"None yet." }
+    else requiredSkillTable(graph, analysis.met)
+}
+
+private fun FlowContent.requiredSkillTable(graph: SkillGraph, skills: List<RequiredSkill>) = table {
+    thead { tr { th { +"Skill" }; th { +"Current level" }; th { +"Target level" } } }
+    for (skill in skills) {
+        tr {
+            td { +graph.label(skill.skillId) }
+            td { +LEVEL_NAMES[skill.currentLevel] }
+            td { +LEVEL_NAMES[skill.targetLevel] }
+        }
+    }
+}
+
+private fun HTML.goalPickerPage(graph: SkillGraph, catalog: GoalCatalog, profile: Profile, error: String?) =
+    page("Choose a goal", error) {
+        p { a("/profiles/${profile.id}") { +"← ${profile.name}" } }
+        h1 { +"Choose a goal" }
+        p { +"One goal at a time: choosing a goal replaces the current one." }
+        for (goal in catalog.goals) {
+            section("goal") {
+                h2 { +goal.name; +" "; span("kind") { +goal.kind.label } }
+                ul {
+                    for (requirement in goal.requirements) {
+                        li { +"${graph.label(requirement.skillId)}: ${LEVEL_NAMES[requirement.targetLevel]}" }
+                    }
+                }
+                if (goal.id == profile.goalId) p { strong { +"Current goal" } }
+                else form("/profiles/${profile.id}/goal", method = FormMethod.post) {
+                    input(InputType.hidden, name = "goalId") { value = goal.id }
+                    button { +"Choose this goal" }
+                }
+            }
+        }
+    }
+
 private fun FlowContent.levelSelect(selected: Int, formId: String? = null) = select {
     name = "level"
     formId?.let { attributes["form"] = it }
@@ -214,6 +282,8 @@ private fun HTML.page(heading: String, error: String?, content: FlowContent.() -
                 th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #ddd; }
                 input[type=number] { width: 5rem; }
                 form { margin: .25rem 0; }
+                .goal { border: 1px solid #ddd; border-radius: 4px; padding: 0 1rem; margin-bottom: 1rem; }
+                .kind { font-size: .8rem; font-weight: normal; background: #eef; padding: .1rem .4rem; border-radius: 4px; }
                 .error { background: #fde8e8; border: 1px solid #f5a3a3; padding: .5rem .75rem; border-radius: 4px; }
                 """.trimIndent()
             }

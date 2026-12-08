@@ -49,7 +49,7 @@ export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock
 
 ## JSON API
 
-Every operation the pages offer is also available as JSON. Errors come back as `{"error": "..."}`, with status 400 for invalid input and 404 for a missing profile.
+Every operation the pages offer is also available as JSON. Errors come back as `{"error": "..."}`, with status 400 for invalid input and 404 for a missing profile (or for gaps on a profile with no goal yet).
 
 | Method and path | Body | Does |
 |---|---|---|
@@ -60,6 +60,11 @@ Every operation the pages offer is also available as JSON. Errors come back as `
 | `PUT /api/profiles/{id}/total-years` | `{"totalYears": 6}` | Sets total years of experience |
 | `PUT /api/profiles/{id}/skills/{skillId}` | `{"level": 3, "years": 4}` | Adds or edits a skill (level 0–4) |
 | `DELETE /api/profiles/{id}/skills/{skillId}` | | Removes a skill |
+| `GET /api/goals` | | The goal catalog: each goal's kind and required skills with target levels |
+| `PUT /api/profiles/{id}/goal` | `{"goalId": "go-backend"}` | Chooses the profile's goal, replacing any earlier one |
+| `GET /api/profiles/{id}/gaps` | | Gap analysis for the profile's goal: `gaps` (below target level) and `met` |
+
+The goal catalog ships in `src/main/resources/goals.json`. The app refuses to start if a goal names a skill ID that is not in the skill graph, or a target level outside 1–4.
 
 ## Decisions
 
