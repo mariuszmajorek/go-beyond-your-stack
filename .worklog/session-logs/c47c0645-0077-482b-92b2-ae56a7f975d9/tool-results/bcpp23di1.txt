@@ -1,0 +1,921 @@
+     1	package beyond
+     2	
+     3	import io.ktor.http.Cookie
+     4	import io.ktor.http.HttpMethod
+     5	import io.ktor.http.Parameters
+     6	import io.ktor.http.encodeURLParameter
+     7	import io.ktor.http.formUrlEncode
+     8	import io.ktor.server.html.respondHtml
+     9	import io.ktor.server.request.httpMethod
+    10	import io.ktor.server.request.path
+    11	import io.ktor.server.request.receiveParameters
+    12	import io.ktor.server.response.respondRedirect
+    13	import io.ktor.server.routing.Route
+    14	import io.ktor.server.routing.RoutingCall
+    15	import io.ktor.server.routing.get
+    16	import io.ktor.server.routing.post
+    17	import kotlinx.html.A
+    18	import kotlinx.html.ButtonType
+    19	import kotlinx.html.FORM
+    20	import kotlinx.html.FlowContent
+    21	import kotlinx.html.FormMethod
+    22	import kotlinx.html.InputType
+    23	import kotlinx.html.TD
+    24	import kotlinx.html.TR
+    25	import kotlinx.html.a
+    26	import kotlinx.html.body
+    27	import kotlinx.html.button
+    28	import kotlinx.html.div
+    29	import kotlinx.html.footer
+    30	import kotlinx.html.form
+    31	import kotlinx.html.h1
+    32	import kotlinx.html.h2
+    33	import kotlinx.html.h3
+    34	import kotlinx.html.head
+    35	import kotlinx.html.header
+    36	import kotlinx.html.id
+    37	import kotlinx.html.input
+    38	import kotlinx.html.label
+    39	import kotlinx.html.li
+    40	import kotlinx.html.main
+    41	import kotlinx.html.meta
+    42	import kotlinx.html.nav
+    43	import kotlinx.html.ol
+    44	import kotlinx.html.optGroup
+    45	import kotlinx.html.option
+    46	import kotlinx.html.p
+    47	import kotlinx.html.progress
+    48	import kotlinx.html.script
+    49	import kotlinx.html.section
+    50	import kotlinx.html.select
+    51	import kotlinx.html.span
+    52	import kotlinx.html.strong
+    53	import kotlinx.html.style
+    54	import kotlinx.html.table
+    55	import kotlinx.html.td
+    56	import kotlinx.html.textArea
+    57	import kotlinx.html.th
+    58	import kotlinx.html.thead
+    59	import kotlinx.html.title
+    60	import kotlinx.html.tr
+    61	import kotlinx.html.ul
+    62	import kotlinx.html.unsafe
+    63	
+    64	/** Human-readable meaning of each level, shown wherever a level is picked. */
+    65	val LEVEL_NAMES = listOf("0 – None", "1 – Beginner", "2 – Intermediate", "3 – Advanced", "4 – Expert")
+    66	
+    67	private val GoalKind.label: String
+    68	    get() = when (this) {
+    69	        GoalKind.ROLE -> "Role"
+    70	        GoalKind.PROJECT -> "Project"
+    71	        GoalKind.NEW_STACK -> "New stack"
+    72	        GoalKind.FREE_TEXT -> "Your own words"
+    73	    }
+    74	
+    75	/** What a button or link that calls Claude says while the request is in progress (see [PENDING_SCRIPT]). */
+    76	private const val ASKING_CLAUDE = "Asking Claude…"
+    77	
+    78	/** Server-rendered pages. Path changes show their result immediately; other forms redirect. */
+    79	fun Route.pageRoutes(service: LearningService) {
+    80	    get("/") {
+    81	        val profiles = service.listProfiles()
+    82	        call.respondPage("Profiles", call.error()) {
+    83	            h1 { +"Pick a profile" }
+    84	            if (profiles.isEmpty()) {
+    85	                emptyState("No profiles yet.", "#profile-name", "Create your first profile")
+    86	            } else {
+    87	                ul("profile-list") {
+    88	                    for (profile in profiles) li { a("/profiles/${profile.id}") { +profile.name } }
+    89	                }
+    90	            }
+    91	            h2 { +if (profiles.isEmpty()) "Create a profile" else "Or create one" }
+    92	            form("/profiles", method = FormMethod.post, classes = "form-row") {
+    93	                field("Name") {
+    94	                    input(InputType.text, name = "name") {
+    95	                        id = "profile-name"; placeholder = "Your name or role"; required = true
+    96	                    }
+    97	                }
+    98	                primaryButton("Create profile")
+    99	            }
+   100	        }
+   101	    }
+   102	
+   103	    post("/theme") {
+   104	        val form = call.receiveParameters()
+   105	        val theme = Theme.parse(form["theme"])
+   106	        call.response.cookies.append(
+   107	            Cookie(
+   108	                THEME_COOKIE, theme.value, maxAge = THEME_COOKIE_MAX_AGE, path = "/", httpOnly = true,
+   109	                extensions = mapOf("SameSite" to "Lax"),
+   110	            ),
+   111	        )
+   112	        call.respondRedirect(safeReturnPath(form["back"]))
+   113	    }
+   114	
+   115	    post("/profiles") {
+   116	        val name = call.receiveParameters()["name"].orEmpty()
+   117	        call.formAction("/") { "/profiles/${service.createProfile(name).id}" }
+   118	    }
+   119	
+   120	    get("/profiles/{id}") {
+   121	        val profile = service.getProfile(call.profileId())
+   122	        call.profilePage(service.graph, profile, service.gapAnalysis(profile.id))
+   123	    }
+   124	
+   125	    post("/profiles/{id}/total-years") {
+   126	        val id = call.profileId()
+   127	        val raw = call.receiveParameters()["totalYears"].orEmpty().trim()
+   128	        call.formAction("/profiles/$id") {
+   129	            service.setTotalYears(id, if (raw.isEmpty()) null else raw.toIntOrNull() ?: invalid("Total years must be a number"))
+   130	            "/profiles/$id"
+   131	        }
+   132	    }
+   133	
+   134	    post("/profiles/{id}/skills") {
+   135	        val id = call.profileId()
+   136	        val form = call.receiveParameters()
+   137	        call.formAction("/profiles/$id") {
+   138	            service.setSkill(id, form.skillId(), form.int("level"), form.int("years"))
+   139	            "/profiles/$id"
+   140	        }
+   141	    }
+   142	
+   143	    get("/profiles/{id}/goals") {
+   144	        val profile = service.getProfile(call.profileId())
+   145	        call.goalPickerPage(service.graph, service.catalog, profile)
+   146	    }
+   147	
+   148	    get("/profiles/{id}/goals/interpret") {
+   149	        val profile = service.getProfile(call.profileId())
+   150	        val text = call.request.queryParameters["text"].orEmpty()
+   151	        val interpretation = try {
+   152	            service.interpretGoal(text)
+   153	        } catch (e: ValidationException) {
+   154	            return@get call.respondRedirect("/profiles/${profile.id}/goals?error=${e.message.orEmpty().encodeURLParameter()}")
+   155	        }
+   156	        call.goalProposalPage(service.graph, profile, interpretation)
+   157	    }
+   158	
+   159	    post("/profiles/{id}/free-text-goal") {
+   160	        val id = call.profileId()
+   161	        val form = call.receiveParameters()
+   162	        call.pathChangeAction("/profiles/$id/goals", service.graph) {
+   163	            val requirements = form.getAll("skill").orEmpty().map { raw ->
+   164	                val skillId = raw.toIntOrNull() ?: invalid("Skill id must be a number, got $raw")
+   165	                Requirement(skillId, form.int("level-$skillId"))
+   166	            }
+   167	            service.applyFreeTextGoal(id, form["name"].orEmpty(), requirements)
+   168	        }
+   169	    }
+   170	
+   171	    post("/profiles/{id}/goal") {
+   172	        val id = call.profileId()
+   173	        val goalId = call.receiveParameters()["goalId"].orEmpty()
+   174	        call.pathChangeAction("/profiles/$id/goals", service.graph) {
+   175	            service.chooseGoal(id, goalId)
+   176	        }
+   177	    }
+   178	
+   179	    post("/profiles/{id}/added-gaps") {
+   180	        val id = call.profileId()
+   181	        val form = call.receiveParameters()
+   182	        call.pathChangeAction("/profiles/$id", service.graph) {
+   183	            service.addGap(id, form.skillId(), form.int("targetLevel", label = "Target level"))
+   184	        }
+   185	    }
+   186	
+   187	    post("/profiles/{id}/removed-gaps/{skillId}") {
+   188	        val id = call.profileId()
+   189	        call.pathChangeAction("/profiles/$id", service.graph) {
+   190	            service.removeGap(id, call.skillId())
+   191	        }
+   192	    }
+   193	
+   194	    post("/profiles/{id}/gap-overrides/{skillId}/undo") {
+   195	        val id = call.profileId()
+   196	        call.pathChangeAction("/profiles/$id", service.graph) {
+   197	            service.undoGapOverride(id, call.skillId())
+   198	        }
+   199	    }
+   200	
+   201	    get("/profiles/{id}/path") {
+   202	        val profile = service.getProfile(call.profileId())
+   203	        call.pathPage(service.graph, profile, service.learningPath(profile.id), notice = call.request.queryParameters["notice"])
+   204	    }
+   205	
+   206	    post("/profiles/{id}/path/re-rank") {
+   207	        val id = call.profileId()
+   208	        call.formAction("/profiles/$id/path") {
+   209	            val reRanking = service.reRankPath(id)
+   210	            when (reRanking.source) {
+   211	                ReRankSource.LLM -> "/profiles/$id/path"
+   212	                ReRankSource.FALLBACK -> "/profiles/$id/path?notice=${reRanking.notice.orEmpty().encodeURLParameter()}"
+   213	            }
+   214	        }
+   215	    }
+   216	
+   217	    get("/profiles/{id}/path/steps/{skillId}/coach") {
+   218	        val profile = service.getProfile(call.profileId())
+   219	        val coaching = service.coachStep(profile.id, call.skillId())
+   220	        call.studyPlanPage(service.graph, profile, coaching)
+   221	    }
+   222	
+   223	    post("/profiles/{id}/path/steps/{skillId}/level") {
+   224	        val id = call.profileId()
+   225	        val form = call.receiveParameters()
+   226	        call.formAction("/profiles/$id/path") {
+   227	            service.recordLevel(id, call.skillId(), form.int("level"))
+   228	            "/profiles/$id/path"
+   229	        }
+   230	    }
+   231	
+   232	    post("/profiles/{id}/path/steps/{skillId}/evidence") {
+   233	        val id = call.profileId()
+   234	        val form = call.receiveParameters()
+   235	        call.formAction("/profiles/$id/path") {
+   236	            val skillId = call.skillId()
+   237	            service.submitEvidence(id, skillId, form["text"].orEmpty())
+   238	            "/profiles/$id/path#step-$skillId"
+   239	        }
+   240	    }
+   241	
+   242	    post("/profiles/{id}/path/steps/{skillId}/evidence/{evidenceId}/confirm") {
+   243	        val id = call.profileId()
+   244	        val form = call.receiveParameters()
+   245	        call.formAction("/profiles/$id/path") {
+   246	            val skillId = call.skillId()
+   247	            val accepted = form["accepted"]?.let { it.toBooleanStrictOrNull() ?: invalid("Choose Accept or Reject") }
+   248	            val level = form["selfReportedLevel"]?.let { form.int("selfReportedLevel", label = "Level") }
+   249	            service.confirmEvidence(id, skillId, call.evidenceId(), accepted, level)
+   250	            "/profiles/$id/path#step-$skillId"
+   251	        }
+   252	    }
+   253	
+   254	    post("/profiles/{id}/skills/{skillId}/delete") {
+   255	        val id = call.profileId()
+   256	        call.formAction("/profiles/$id") {
+   257	            service.removeSkill(id, call.skillId())
+   258	            "/profiles/$id"
+   259	        }
+   260	    }
+   261	}
+   262	
+   263	private const val THEME_COOKIE_MAX_AGE = 365 * 24 * 60 * 60
+   264	
+   265	/** [raw] if it is a path on this site, so the theme form can't redirect elsewhere; otherwise the home page. */
+   266	private fun safeReturnPath(raw: String?): String =
+   267	    raw?.takeIf { it.startsWith("/") && !it.startsWith("//") && !it.startsWith("/\\") && it.none(Char::isISOControl) }
+   268	        ?: "/"
+   269	
+   270	private fun invalid(message: String): Nothing = throw ValidationException(message)
+   271	
+   272	private fun Parameters.int(name: String, label: String = name.replaceFirstChar { it.uppercase() }): Int =
+   273	    this[name]?.trim()?.toIntOrNull() ?: invalid("$label must be a number")
+   274	
+   275	private fun Parameters.skillId(): Int = this["skillId"]?.toIntOrNull() ?: invalid("Pick a skill from the skill graph")
+   276	
+   277	private fun RoutingCall.error(): String? = request.queryParameters["error"]
+   278	
+   279	/** Runs a form action and redirects to its returned path, if any. Validation errors redirect back to [onError]. */
+   280	private suspend fun RoutingCall.formAction(onError: String, action: suspend () -> String?) {
+   281	    val target = try {
+   282	        action()
+   283	    } catch (e: ValidationException) {
+   284	        "$onError?error=${e.message.orEmpty().encodeURLParameter()}"
+   285	    }
+   286	    if (target != null) respondRedirect(target)
+   287	}
+   288	
+   289	private suspend fun RoutingCall.pathChangeAction(onError: String, graph: SkillGraph, action: () -> PathChange) =
+   290	    formAction(onError) {
+   291	        val change = action()
+   292	        if (change.path == null) return@formAction "/profiles/${change.profile.id}"
+   293	        pathPage(graph, change.profile, change.path, diff = change.diff)
+   294	        null
+   295	    }
+   296	
+   297	/** The pages a profile's header links to; the current one is marked. */
+   298	private enum class Section(val label: String, val suffix: String) {
+   299	    PROFILE("Profile", ""), GOAL("Goal", "/goals"), PATH("Learning path", "/path"),
+   300	}
+   301	
+   302	private suspend fun RoutingCall.profilePage(graph: SkillGraph, profile: Profile, analysis: GapAnalysis?) =
+   303	    respondPage(profile.name, error(), profile, Section.PROFILE) {
+   304	        h1 { +profile.name }
+   305	
+   306	        form("/profiles/${profile.id}/total-years", method = FormMethod.post, classes = "form-row") {
+   307	            field("Total years of experience") {
+   308	                input(InputType.number, name = "totalYears") {
+   309	                    min = "0"; value = profile.totalYears?.toString().orEmpty()
+   310	                }
+   311	            }
+   312	            secondaryButton("Save")
+   313	        }
+   314	
+   315	        h2 { +"Goal" }
+   316	        if (analysis == null) noGoal(profile)
+   317	        else gapAnalysisSection(graph, profile, analysis)
+   318	
+   319	        h2 { +"Skills" }
+   320	        if (profile.skills.isEmpty()) emptyState("No skills yet.", "#add-skill", "Add your first skill")
+   321	        else table("stack") {
+   322	            thead { tr { th { +"Skill" }; th { +"Level" }; th { +"Years" }; th { span("visually-hidden") { +"Actions" } } } }
+   323	            for (skill in profile.skills.sortedBy { graph[it.skillId]?.name }) {
+   324	                val skillName = graph.label(skill.skillId)
+   325	                val formId = "edit-${skill.skillId}"
+   326	                tr {
+   327	                    cell("Skill") {
+   328	                        +skillName
+   329	                        form("/profiles/${profile.id}/skills", method = FormMethod.post) {
+   330	                            id = formId
+   331	                            input(InputType.hidden, name = "skillId") { value = skill.skillId.toString() }
+   332	                        }
+   333	                    }
+   334	                    cell("Level") { levelSelect(skill.level, formId = formId, ariaLabel = "Level for $skillName") }
+   335	                    cell("Years") {
+   336	                        input(InputType.number, name = "years") {
+   337	                            attributes["form"] = formId; min = "0"; value = skill.years.toString()
+   338	                            attributes["aria-label"] = "Years with $skillName"
+   339	                        }
+   340	                    }
+   341	                    td("row-actions") {
+   342	                        button(type = ButtonType.submit) {
+   343	                            attributes["form"] = formId; attributes["aria-label"] = "Save $skillName"; +"Save"
+   344	                        }
+   345	                        form("/profiles/${profile.id}/skills/${skill.skillId}/delete", method = FormMethod.post, classes = "inline") {
+   346	                            button(type = ButtonType.submit) { attributes["aria-label"] = "Remove $skillName"; +"Remove" }
+   347	                        }
+   348	                    }
+   349	                }
+   350	            }
+   351	        }
+   352	
+   353	        h2 { +"Add a skill" }
+   354	        form("/profiles/${profile.id}/skills", method = FormMethod.post, classes = "form-row") {
+   355	            field("Skill") { skillSelect(graph, id = "add-skill") }
+   356	            field("Level") { levelSelect(2) }
+   357	            field("Years") { input(InputType.number, name = "years") { min = "0"; value = "1" } }
+   358	            primaryButton("Add skill")
+   359	        }
+   360	    }
+   361	
+   362	private fun FlowContent.noGoal(profile: Profile) =
+   363	    emptyState("No goal yet.", "/profiles/${profile.id}/goals", "Choose a goal")
+   364	
+   365	private fun FlowContent.gapAnalysisSection(graph: SkillGraph, profile: Profile, analysis: GapAnalysis) {
+   366	    p {
+   367	        strong { +analysis.goal.name }; +" "; span("kind") { +analysis.goal.kind.label }; +" · "
+   368	        a("/profiles/${profile.id}/goals") { +"Change goal" }; +" · "
+   369	        a("/profiles/${profile.id}/path") { +"Learning path" }
+   370	    }
+   371	    requiredSkillTable(graph, profile, "Gaps", analysis.gaps, canRemove = true) {
+   372	        emptyState("No gaps: every required skill is at its target level.", "#add-gap", "Add a gap")
+   373	    }
+   374	    requiredSkillTable(graph, profile, "Met", analysis.met, canRemove = false) {
+   375	        emptyState("None yet.", "/profiles/${profile.id}/path", "Work through your learning path")
+   376	    }
+   377	    if (analysis.removed.isNotEmpty()) {
+   378	        requiredSkillTable(graph, profile, "Removed by you", analysis.removed, canRemove = false) {}
+   379	    }
+   380	
+   381	    val shown = (analysis.gaps + analysis.met + analysis.removed).map { it.skillId }.toSet()
+   382	    val dormant = profile.removedSkillIds - shown
+   383	    if (dormant.isNotEmpty()) {
+   384	        p { +"Also removed, applying if a later goal requires them:" }
+   385	        ul {
+   386	            for (skillId in dormant) li { +graph.label(skillId); +" "; undoButton(graph, profile.id, skillId) }
+   387	        }
+   388	    }
+   389	
+   390	    h3 { +"Add a gap" }
+   391	    p("hint") { +"Any skill from the skill graph, with the level you want to reach. It stays when you change goal." }
+   392	    form("/profiles/${profile.id}/added-gaps", method = FormMethod.post, classes = "form-row") {
+   393	        field("Skill") { skillSelect(graph, id = "add-gap") }
+   394	        field("Target level") { levelSelect(3, name = "targetLevel", levels = TARGET_LEVELS) }
+   395	        primaryButton("Add gap")
+   396	    }
+   397	}
+   398	
+   399	/** Required skills in a table; a row the person overrode offers Undo, and with [canRemove] every row offers Remove. */
+   400	private fun FlowContent.requiredSkillTable(
+   401	    graph: SkillGraph,
+   402	    profile: Profile,
+   403	    heading: String,
+   404	    skills: List<RequiredSkill>,
+   405	    canRemove: Boolean,
+   406	    ifEmpty: FlowContent.() -> Unit,
+   407	) {
+   408	    h3 { +"$heading (${skills.size})" }
+   409	    if (skills.isEmpty()) {
+   410	        ifEmpty()
+   411	        return
+   412	    }
+   413	    table("stack") {
+   414	        thead {
+   415	            tr { th { +"Skill" }; th { +"Current level" }; th { +"Target level" }; th { span("visually-hidden") { +"Actions" } } }
+   416	        }
+   417	        for (skill in skills) {
+   418	            val overridden = profile.hasGapOverride(skill.skillId)
+   419	            val skillName = graph.label(skill.skillId)
+   420	            tr {
+   421	                cell("Skill") { span { +skillName; if (overridden) { +" "; span("kind") { +"overridden" } } } }
+   422	                cell("Current level") { +LEVEL_NAMES[skill.currentLevel] }
+   423	                cell("Target level") { +LEVEL_NAMES[skill.targetLevel] }
+   424	                td("row-actions") {
+   425	                    if (canRemove) {
+   426	                        form("/profiles/${profile.id}/removed-gaps/${skill.skillId}", method = FormMethod.post, classes = "inline") {
+   427	                            button(type = ButtonType.submit) { attributes["aria-label"] = "Remove $skillName from gaps"; +"Remove" }
+   428	                        }
+   429	                    }
+   430	                    if (overridden) undoButton(graph, profile.id, skill.skillId)
+   431	                }
+   432	            }
+   433	        }
+   434	    }
+   435	}
+   436	
+   437	/** Undoes the profile's gap override for one skill, so the goal decides again. */
+   438	private fun FlowContent.undoButton(graph: SkillGraph, profileId: Long, skillId: Int) =
+   439	    form("/profiles/$profileId/gap-overrides/$skillId/undo", method = FormMethod.post, classes = "inline") {
+   440	        button(type = ButtonType.submit) { attributes["aria-label"] = "Undo change to ${graph.label(skillId)}"; +"Undo" }
+   441	    }
+   442	
+   443	/** [notice] is the reason a re-rank kept the path's order, if one just did. */
+   444	private suspend fun RoutingCall.pathPage(
+   445	    graph: SkillGraph,
+   446	    profile: Profile,
+   447	    path: LearningPath?,
+   448	    diff: PathDiff? = null,
+   449	    notice: String? = null,
+   450	) = respondPage("Learning path", error(), profile, Section.PATH, here = "/profiles/${profile.id}/path") {
+   451	    h1 { +"Learning path" }
+   452	    if (path == null) {
+   453	        noGoal(profile)
+   454	        return@respondPage
+   455	    }
+   456	    p {
+   457	        +"For "; strong { +path.goal.name }; +" "; span("kind") { +path.goal.kind.label }; +". "
+   458	        +"Parent skills always come before their children; by default the smallest level gaps come first."
+   459	    }
+   460	    if (diff != null) pathChangeSummary(graph, diff)
+   461	    notice?.let { fallbackNotice(it) }
+   462	    if (path.steps.none { it.state != StepState.DROPPED }) {
+   463	        p("empty") {
+   464	            +"No steps: every required skill is at its target level. "
+   465	            a("/profiles/${profile.id}#add-gap") { +"Add a gap" }
+   466	            +" or "
+   467	            a("/profiles/${profile.id}/goals") { +"choose another goal" }
+   468	            +"."
+   469	        }
+   470	    } else {
+   471	        pathSteps(graph, profile, path)
+   472	    }
+   473	    val dropped = path.steps.filter { it.state == StepState.DROPPED }
+   474	    if (dropped.isNotEmpty()) {
+   475	        h2 { +"Dropped steps" }
+   476	        ul("dropped") { for (step in dropped) li { stepLabel(graph, step) } }
+   477	    }
+   478	}
+   479	
+   480	private fun FlowContent.pathSteps(graph: SkillGraph, profile: Profile, path: LearningPath) {
+   481	    if (path.goalReached) {
+   482	        p("reached") { strong { +"Goal reached! " }; +"You have reached ${path.goal.name}." }
+   483	    }
+   484	    div("progress") {
+   485	        label {
+   486	            htmlFor = "path-progress"
+   487	            strong { +"Progress: " }; +"${path.progress.done} of ${path.progress.total} steps done"
+   488	        }
+   489	        progress {
+   490	            id = "path-progress"
+   491	            value = path.progress.done.toString(); max = path.progress.total.toString()
+   492	            +"${path.progress.done} of ${path.progress.total}"
+   493	        }
+   494	    }
+   495	    path.nextStep?.let { next ->
+   496	        p { strong { +"Next step: " }; a("#step-${next.skillId}") { +graph.label(next.skillId) } }
+   497	    }
+   498	    val pendingEvidence = profile.evidence.filter { it.awaitingReview }.groupBy { it.skillId }
+   499	    if (path.openSteps.size >= 2) {
+   500	        form("/profiles/${profile.id}/path/re-rank", method = FormMethod.post, classes = "form-row") {
+   501	            pending()
+   502	            span { +"Claude can re-rank the open steps to suit your skills and experience." }
+   503	            primaryButton("Re-rank for me")
+   504	        }
+   505	    }
+   506	    ol("path") {
+   507	        for (step in path.steps.filter { it.state != StepState.DROPPED }) {
+   508	            val isNext = step == path.nextStep
+   509	            val skillName = graph.label(step.skillId)
+   510	            li(if (isNext) "next" else step.state.name.lowercase()) {
+   511	                id = "step-${step.skillId}"
+   512	                if (isNext) attributes["aria-current"] = "step"
+   513	                div("step-head") {
+   514	                    span { stepLabel(graph, step, profile.levelOf(step.skillId)) }
+   515	                    when {
+   516	                        isNext -> span("badge") { +"Next step" }
+   517	                        step.state == StepState.DONE -> span("badge done") { +"✓ Done" }
+   518	                    }
+   519	                }
+   520	                val stepUrl = "/profiles/${profile.id}/path/steps/${step.skillId}"
+   521	                p("step-links") {
+   522	                    a("$stepUrl/coach") {
+   523	                        attributes["aria-label"] = "Study plan for $skillName"
+   524	                        pending("Preparing study plan…")
+   525	                        +"Study plan"
+   526	                    }
+   527	                }
+   528	                val pending = pendingEvidence[step.skillId].orEmpty()
+   529	                if (step.state == StepState.OPEN) {
+   530	                    evidenceForm(stepUrl, step.skillId)
+   531	                }
+   532	                for (evidence in pending) {
+   533	                    if (step.state == StepState.OPEN || (step.state == StepState.DONE && evidence.proposedLevel != null)) {
+   534	                        evidenceReview(stepUrl, evidence, profile.levelOf(step.skillId), step.state == StepState.OPEN)
+   535	                    }
+   536	                }
+   537	                if (step.state == StepState.DONE || (step.state == StepState.OPEN && pending.none { it.notice != null })) {
+   538	                    form("$stepUrl/level", method = FormMethod.post, classes = "form-row") {
+   539	                        field("Your level") { levelSelect(profile.levelOf(step.skillId)) }
+   540	                        secondaryButton("Record level")
+   541	                    }
+   542	                }
+   543	            }
+   544	        }
+   545	    }
+   546	}
+   547	
+   548	private fun FlowContent.pathChangeSummary(graph: SkillGraph, diff: PathDiff) = section("summary") {
+   549	    attributes["aria-labelledby"] = "path-change-summary"
+   550	    h2 { id = "path-change-summary"; +"Path change summary" }
+   551	    ul {
+   552	        for ((label, steps) in listOf(
+   553	            "Kept" to diff.kept,
+   554	            "Added" to diff.added,
+   555	            "Dropped" to diff.dropped,
+   556	            "Re-added" to diff.reAdded,
+   557	        )) {
+   558	            li {
+   559	                strong { +"$label " }
+   560	                +if (steps.isEmpty()) "None" else steps.joinToString { graph.label(it.skillId) }
+   561	            }
+   562	        }
+   563	    }
+   564	    p { strong { +"Next step " }; +(diff.nextStep?.let { graph.label(it.skillId) } ?: "None") }
+   565	}
+   566	
+   567	private fun FlowContent.stepLabel(graph: SkillGraph, step: Step, currentLevel: Int = step.fromLevel) {
+   568	    strong { +graph.label(step.skillId) }
+   569	    val start = if (step.state == StepState.OPEN) minOf(currentLevel, step.fromLevel) else step.fromLevel
+   570	    if (start > step.targetLevel) {
+   571	        +" · Started at ${LEVEL_NAMES[start]} · Target ${LEVEL_NAMES[step.targetLevel]}"
+   572	    } else {
+   573	        +" ${LEVEL_NAMES[start]} → ${LEVEL_NAMES[step.targetLevel]}"
+   574	    }
+   575	}
+   576	
+   577	private fun FlowContent.evidenceForm(stepUrl: String, skillId: Int) {
+   578	    form("$stepUrl/evidence", method = FormMethod.post, classes = "evidence-form") {
+   579	        pending()
+   580	        field("Link or description of what you built") {
+   581	            textArea(rows = "2") {
+   582	                id = "evidence-$skillId"
+   583	                name = "text"
+   584	                required = true
+   585	                maxLength = MAX_EVIDENCE_LENGTH.toString()
+   586	                placeholder = "Describe what the link shows so Claude can assess it."
+   587	            }
+   588	        }
+   589	        primaryButton("Submit evidence")
+   590	    }
+   591	}
+   592	
+   593	private fun FlowContent.evidenceReview(stepUrl: String, evidence: Evidence, currentLevel: Int, canAccept: Boolean) {
+   594	    section("evidence-review") {
+   595	        p { +evidence.text }
+   596	        val level = evidence.proposedLevel
+   597	        val action = "$stepUrl/evidence/${evidence.id}/confirm"
+   598	        if (level != null) {
+   599	            p { strong { +"Claude proposes ${LEVEL_NAMES[level]}" }; +". ${evidence.reason.orEmpty()}" }
+   600	            form(action, method = FormMethod.post, classes = "actions") {
+   601	                if (canAccept) button(type = ButtonType.submit, name = "accepted", classes = "primary") { value = "true"; +"Accept" }
+   602	                button(type = ButtonType.submit, name = "accepted") { value = "false"; +"Reject" }
+   603	            }
+   604	        } else {
+   605	            p("notice") { +evidence.notice.orEmpty() }
+   606	            form(action, method = FormMethod.post, classes = "form-row") {
+   607	                field("Your level") { levelSelect(currentLevel, name = "selfReportedLevel") }
+   608	                primaryButton("Record your level")
+   609	            }
+   610	        }
+   611	    }
+   612	}
+   613	
+   614	private suspend fun RoutingCall.studyPlanPage(graph: SkillGraph, profile: Profile, coaching: StepCoaching) =
+   615	    respondPage("Study plan", error = null, profile, Section.PATH) {
+   616	        p { a("/profiles/${profile.id}/path#step-${coaching.step.skillId}") { +"← Learning path" } }
+   617	        h1 { +"Study plan" }
+   618	        val step = coaching.step
+   619	        p { stepLabel(graph, step) }
+   620	        coaching.notice?.let { fallbackNotice(it) }
+   621	        ol("plan") {
+   622	            li { strong { +"Review " }; +coaching.plan.review }
+   623	            li { strong { +"Practice " }; +coaching.plan.practice }
+   624	            li { strong { +"Check " }; +coaching.plan.check }
+   625	        }
+   626	    }
+   627	
+   628	private suspend fun RoutingCall.goalPickerPage(graph: SkillGraph, catalog: GoalCatalog, profile: Profile) =
+   629	    respondPage("Choose a goal", error(), profile, Section.GOAL) {
+   630	        h1 { +"Choose a goal" }
+   631	        p { +"One goal at a time: choosing a goal replaces the current one." }
+   632	        profile.freeTextGoal?.let { goal -> p { +"Current goal, in your own words: "; strong { +goal.name } } }
+   633	        section("goal") {
+   634	            h2 { +"Describe it in your own words" }
+   635	            p { +"Claude maps it onto skills from the skill graph with target levels; you review them before applying." }
+   636	            form("/profiles/${profile.id}/goals/interpret", method = FormMethod.get, classes = "form-row") {
+   637	                pending()
+   638	                field("Your goal", grow = true) {
+   639	                    input(InputType.text, name = "text") {
+   640	                        placeholder = "e.g. I want to build backend services in Go"; required = true
+   641	                    }
+   642	                }
+   643	                primaryButton("Propose skills")
+   644	            }
+   645	        }
+   646	        h2 { +"Or pick one from the catalog" }
+   647	        for (goal in catalog.goals) {
+   648	            section("goal") {
+   649	                h3 { +goal.name; +" "; span("kind") { +goal.kind.label } }
+   650	                requirementList(graph, goal)
+   651	                if (goal.id == profile.goalId) p { span("badge") { +"Current goal" } }
+   652	                else chooseGoalForm(profile, goal)
+   653	            }
+   654	        }
+   655	    }
+   656	
+   657	private fun FlowContent.chooseGoalForm(profile: Profile, goal: Goal) =
+   658	    form("/profiles/${profile.id}/goal", method = FormMethod.post) {
+   659	        input(InputType.hidden, name = "goalId") { value = goal.id }
+   660	        button(type = ButtonType.submit, classes = "primary") {
+   661	            attributes["aria-label"] = "Choose ${goal.name}"; +"Choose this goal"
+   662	        }
+   663	    }
+   664	
+   665	private fun FlowContent.skillSelect(graph: SkillGraph, id: String) = select {
+   666	    this.id = id
+   667	    name = "skillId"; required = true
+   668	    option { value = ""; +"Choose a skill…" }
+   669	    for ((root, members) in graph.byRoot()) {
+   670	        optGroup(root.name) {
+   671	            for ((skill, depth) in members) {
+   672	                option { value = skill.id.toString(); +("  ".repeat(depth) + skill.name) }
+   673	            }
+   674	        }
+   675	    }
+   676	}
+   677	
+   678	private suspend fun RoutingCall.goalProposalPage(graph: SkillGraph, profile: Profile, interpretation: GoalInterpretation) =
+   679	    respondPage("Review your goal", error = null, profile, Section.GOAL) {
+   680	        p { a("/profiles/${profile.id}/goals") { +"← Choose a goal" } }
+   681	        h1 { +"Review your goal" }
+   682	        p { +"You wrote: "; strong { +interpretation.text } }
+   683	        val goal = interpretation.goal
+   684	        when (interpretation.source) {
+   685	            InterpretationSource.LLM -> {
+   686	                p { +"Claude proposes these skills. Untick any you don't want and adjust target levels, then apply." }
+   687	                form("/profiles/${profile.id}/free-text-goal", method = FormMethod.post) {
+   688	                    field("Goal name", grow = true) {
+   689	                        input(InputType.text, name = "name") { value = goal.name; required = true }
+   690	                    }
+   691	                    table("stack") {
+   692	                        thead { tr { th { +"Keep" }; th { +"Skill" }; th { +"Target level" } } }
+   693	                        for (requirement in goal.requirements) {
+   694	                            val skillName = graph.label(requirement.skillId)
+   695	                            tr {
+   696	                                cell("Keep") {
+   697	                                    input(InputType.checkBox, name = "skill") {
+   698	                                        id = "keep-${requirement.skillId}"
+   699	                                        value = requirement.skillId.toString(); checked = true
+   700	                                    }
+   701	                                }
+   702	                                cell("Skill") { label { htmlFor = "keep-${requirement.skillId}"; +skillName } }
+   703	                                cell("Target level") {
+   704	                                    levelSelect(
+   705	                                        requirement.targetLevel, name = "level-${requirement.skillId}", levels = TARGET_LEVELS,
+   706	                                        ariaLabel = "Target level for $skillName",
+   707	                                    )
+   708	                                }
+   709	                            }
+   710	                        }
+   711	                    }
+   712	                    primaryButton("Apply this goal")
+   713	                }
+   714	            }
+   715	            InterpretationSource.FALLBACK -> {
+   716	                fallbackNotice(interpretation.notice.orEmpty())
+   717	                section("goal") {
+   718	                    h2 { +goal.name; +" "; span("kind") { +goal.kind.label } }
+   719	                    requirementList(graph, goal)
+   720	                    chooseGoalForm(profile, goal)
+   721	                }
+   722	            }
+   723	        }
+   724	        p { a("/profiles/${profile.id}/goals") { +"Try different words or pick from the catalog" } }
+   725	    }
+   726	
+   727	private fun FlowContent.requirementList(graph: SkillGraph, goal: Goal) = ul {
+   728	    for (requirement in goal.requirements) {
+   729	        li { +"${graph.label(requirement.skillId)}: ${LEVEL_NAMES[requirement.targetLevel]}" }
+   730	    }
+   731	}
+   732	
+   733	/** Shown wherever an LLM call failed and a deterministic result stands in; says why. Reused by every LLM feature. */
+   734	fun FlowContent.fallbackNotice(reason: String) = p("notice") {
+   735	    attributes["role"] = "status"
+   736	    strong { +"Claude couldn't help this time. " }
+   737	    +reason
+   738	}
+   739	
+   740	/** Says there is nothing here yet, and links to the action that fills it. */
+   741	private fun FlowContent.emptyState(message: String, href: String, action: String) = p("empty") {
+   742	    +"$message "
+   743	    a(href) { +action }
+   744	}
+   745	
+   746	/** A visible label wrapping one form control. */
+   747	private fun FlowContent.field(text: String, grow: Boolean = false, control: FlowContent.() -> Unit) =
+   748	    label(if (grow) "field grow" else "field") {
+   749	        span("field-label") { +text }
+   750	        control()
+   751	    }
+   752	
+   753	private fun FlowContent.primaryButton(text: String) = button(type = ButtonType.submit, classes = "primary") { +text }
+   754	
+   755	private fun FlowContent.secondaryButton(text: String) = button(type = ButtonType.submit) { +text }
+   756	
+   757	/** Marks a form that calls Claude: [PENDING_SCRIPT] shows [text] on its buttons and blocks a second submit. */
+   758	private fun FORM.pending(text: String = ASKING_CLAUDE) {
+   759	    attributes["data-pending"] = text
+   760	}
+   761	
+   762	/** Marks a link that calls Claude: [PENDING_SCRIPT] shows [text] and ignores a second click. */
+   763	private fun A.pending(text: String) {
+   764	    attributes["data-pending"] = text
+   765	}
+   766	
+   767	/** A table cell that, on a narrow screen, shows its column name beside the value. */
+   768	private fun TR.cell(label: String, content: TD.() -> Unit) = td {
+   769	    attributes["data-label"] = label
+   770	    content()
+   771	}
+   772	
+   773	private fun FlowContent.levelSelect(
+   774	    selected: Int,
+   775	    formId: String? = null,
+   776	    name: String = "level",
+   777	    levels: IntRange = MIN_LEVEL..MAX_LEVEL,
+   778	    ariaLabel: String? = null,
+   779	) = select {
+   780	    this.name = name
+   781	    formId?.let { attributes["form"] = it }
+   782	    ariaLabel?.let { attributes["aria-label"] = it }
+   783	    for (level in levels) {
+   784	        option { value = level.toString(); this.selected = level == selected; +LEVEL_NAMES[level] }
+   785	    }
+   786	}
+   787	
+   788	private fun SkillGraph.label(skillId: Int): String {
+   789	    val skill = this[skillId] ?: return "Unknown skill $skillId"
+   790	    val parent = skill.parentId?.let { this[it] }
+   791	    return if (parent == null) skill.name else "${skill.name} (${parent.name})"
+   792	}
+   793	
+   794	/** Skills grouped under their top-level parent, each with its depth below that parent, for browsing. */
+   795	private fun SkillGraph.byRoot(): List<Pair<Skill, List<Pair<Skill, Int>>>> {
+   796	    val children = skills.groupBy { it.parentId }
+   797	    fun walk(skill: Skill, depth: Int): List<Pair<Skill, Int>> =
+   798	        listOf(skill to depth) + children[skill.id].orEmpty().sortedBy { it.name }.flatMap { walk(it, depth + 1) }
+   799	    return skills.filter { it.parentId == null || this[it.parentId] == null }
+   800	        .sortedBy { it.name }
+   801	        .map { root -> root to walk(root, 0) }
+   802	}
+   803	
+   804	/** This page's path and query without one-off messages, for the theme form to return to. */
+   805	private fun RoutingCall.currentPage(): String {
+   806	    val query = request.queryParameters.entries()
+   807	        .filter { (name, _) -> name != "error" && name != "notice" }
+   808	        .flatMap { (name, values) -> values.map { name to it } }
+   809	        .formUrlEncode()
+   810	    return request.path() + if (query.isEmpty()) "" else "?$query"
+   811	}
+   812	
+   813	/**
+   814	 * Responds with a page: the header (with the profile's links when [profile] is given), [content], and the theme toggle.
+   815	 * [here] is where the theme toggle returns to; pages rendered by a POST must give it, since the form can't return to a POST.
+   816	 */
+   817	private suspend fun RoutingCall.respondPage(
+   818	    heading: String,
+   819	    error: String?,
+   820	    profile: Profile? = null,
+   821	    section: Section? = null,
+   822	    here: String = if (request.httpMethod == HttpMethod.Get) currentPage() else "/",
+   823	    content: FlowContent.() -> Unit,
+   824	) {
+   825	    val theme = Theme.parse(request.cookies[THEME_COOKIE])
+   826	    respondHtml {
+   827	        if (theme != Theme.SYSTEM) attributes["data-theme"] = theme.value
+   828	        attributes["lang"] = "en"
+   829	        head {
+   830	            meta(charset = "utf-8")
+   831	            meta(name = "viewport", content = "width=device-width, initial-scale=1")
+   832	            title { +"$heading · Go beyond your stack" }
+   833	            style { unsafe { +STYLESHEET } }
+   834	        }
+   835	        body {
+   836	            header("site-header") {
+   837	                div("bar") {
+   838	                    a("/", classes = "brand") { +"Go beyond your stack" }
+   839	                    if (profile != null) {
+   840	                        nav {
+   841	                            attributes["aria-label"] = "Profile"
+   842	                            span("nav-profile") { +profile.name }
+   843	                            ul {
+   844	                                for (link in Section.entries) {
+   845	                                    li {
+   846	                                        a("/profiles/${profile.id}${link.suffix}") {
+   847	                                            if (link == section) attributes["aria-current"] = "page"
+   848	                                            +link.label
+   849	                                        }
+   850	                                    }
+   851	                                }
+   852	                            }
+   853	                        }
+   854	                    }
+   855	                }
+   856	            }
+   857	            main {
+   858	                if (error != null) p("error") { attributes["role"] = "alert"; +error }
+   859	                content()
+   860	            }
+   861	            footer("site-footer") { themeToggle(theme, here) }
+   862	            script { unsafe { +PENDING_SCRIPT } }
+   863	        }
+   864	    }
+   865	}
+   866	
+   867	/** System, Light or Dark, as a plain form post, so it works without JavaScript. */
+   868	private fun FlowContent.themeToggle(current: Theme, here: String) =
+   869	    form("/theme", method = FormMethod.post, classes = "theme-toggle") {
+   870	        input(InputType.hidden, name = "back") { value = here }
+   871	        span("field-label") { id = "theme-label"; +"Theme" }
+   872	        div("segmented") {
+   873	            attributes["role"] = "group"
+   874	            attributes["aria-labelledby"] = "theme-label"
+   875	            for (theme in Theme.entries) {
+   876	                button(type = ButtonType.submit, name = "theme") {
+   877	                    value = theme.value
+   878	                    attributes["aria-pressed"] = (theme == current).toString()
+   879	                    +theme.label
+   880	                }
+   881	            }
+   882	        }
+   883	    }
+   884	
+   885	/**
+   886	 * Progressive enhancement for forms and links that call Claude: while the request runs they say so, and a second
+   887	 * submit or click is ignored. Restored when the browser shows the page again from its back/forward cache.
+   888	 */
+   889	private val PENDING_SCRIPT = """
+   890	    (function () {
+   891	      function busy(el) { el.dataset.busy = '1'; el.setAttribute('aria-busy', 'true'); }
+   892	      document.addEventListener('submit', function (e) {
+   893	        var form = e.target;
+   894	        if (!form.matches('form[data-pending]')) return;
+   895	        if (form.dataset.busy) { e.preventDefault(); return; }
+   896	        busy(form);
+   897	        setTimeout(function () {
+   898	          form.querySelectorAll('button').forEach(function (b) {
+   899	            b.dataset.label = b.textContent; b.textContent = form.dataset.pending; b.disabled = true;
+   900	          });
+   901	        }, 0);
+   902	      });
+   903	      document.addEventListener('click', function (e) {
+   904	        var link = e.target.closest && e.target.closest('a[data-pending]');
+   905	        if (!link || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+   906	        if (link.dataset.busy) { e.preventDefault(); return; }
+   907	        busy(link);
+   908	        link.dataset.label = link.textContent; link.textContent = link.dataset.pending;
+   909	      });
+   910	      window.addEventListener('pageshow', function () {
+   911	        document.querySelectorAll('[data-busy]').forEach(function (el) {
+   912	          delete el.dataset.busy; el.removeAttribute('aria-busy');
+   913	          var labelled = el.tagName === 'A' ? [el] : el.querySelectorAll('button');
+   914	          labelled.forEach(function (b) {
+   915	            if (b.dataset.label) { b.textContent = b.dataset.label; delete b.dataset.label; }
+   916	            b.disabled = false;
+   917	          });
+   918	        });
+   919	      });
+   920	    })();
+   921	""".trimIndent()
