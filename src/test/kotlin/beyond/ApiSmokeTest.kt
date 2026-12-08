@@ -27,7 +27,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.testcontainers.postgresql.PostgreSQLContainer
 
-/** The one end-to-end check: JSON API → LearningService → Postgres (profiles, goal, gaps, gap overrides, learning path, progress), with a "restart" in the middle. */
+/** The one end-to-end check: JSON API → LearningService → Postgres (profiles, goal, gaps, gap overrides, learning path, progress, re-rank), with a "restart" in the middle. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ApiSmokeTest {
     private val postgres = PostgreSQLContainer("postgres:17").apply { start() }
@@ -36,9 +36,16 @@ class ApiSmokeTest {
     @AfterAll
     fun stop() = postgres.stop()
 
+    /** What the scripted Claude answers to a re-rank; every other call goes to the test's advisor. */
+    private var reRankAnswer = ""
+
     private fun ApplicationTestBuilder.app(advisor: LlmAdvisor = FailingLlmAdvisor("Claude is not configured")): HttpClient {
+        val llm = GuardedLlm(
+            LlmAdvisor { prompt -> if ("Open steps" in prompt.user) reRankAnswer else advisor.ask(prompt) },
+            DEFAULT_LLM_TIMEOUT,
+        )
         val service = SkillGraph.load().let { graph ->
-            LearningService(PostgresProfileRepository(Db.connect(config)), graph, GoalCatalog.load(graph), GuardedLlm(advisor, DEFAULT_LLM_TIMEOUT))
+            LearningService(PostgresProfileRepository(Db.connect(config)), graph, GoalCatalog.load(graph), llm)
         }
         application { module(service) }
         return createClient { install(ContentNegotiation) { json() } }
@@ -184,6 +191,19 @@ class ApiSmokeTest {
             progressed.steps.first() shouldBe Step(skillId = 315, fromLevel = 0, targetLevel = 2, state = StepState.DONE)
             progressed.progress shouldBe Progress(done = 1, total = 4)
             progressed.goalReached shouldBe false
+
+            // Re-rank: an order missing an open step is rejected and the order kept; a valid order moves only the
+            // open steps and is stored.
+            fun LearningPath.activeIds() = steps.filter { it.state != StepState.DROPPED }.map { it.skillId }
+            reRankAnswer = """{"order": [13, 167]}"""
+            val keptOrder = client.post("/api/profiles/$id/path/re-rank").body<PathReRanking>()
+            keptOrder.source shouldBe ReRankSource.FALLBACK
+            keptOrder.notice shouldNotBe null
+            keptOrder.path.activeIds() shouldContainExactly listOf(315, 13, 167, 173)
+            reRankAnswer = """{"order": [173, 167, 13]}"""
+            client.post("/api/profiles/$id/path/re-rank").body<PathReRanking>().source shouldBe ReRankSource.LLM
+            client.get("/api/profiles/$id/path").body<LearningPath>().activeIds() shouldContainExactly listOf(315, 173, 167, 13)
+
             client.put("/api/profiles/$id/path/steps/14/level") {
                 contentType(ContentType.Application.Json); setBody(mapOf("level" to 2))
             }.status shouldBe HttpStatusCode.BadRequest

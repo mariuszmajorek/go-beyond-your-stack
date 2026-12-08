@@ -22,6 +22,7 @@ class LearningService(
     private val goalInterpreter = GoalInterpreter(llm, graph, catalog)
     private val stepCoach = StepCoach(llm, graph)
     private val evidenceAssessor = EvidenceAssessor(llm)
+    private val pathReRanker = PathReRanker(llm, graph)
 
     fun listProfiles(): List<Profile> = profiles.all()
 
@@ -192,9 +193,9 @@ class LearningService(
         return learningPathOf(goal, profile.path)
     }
 
-    /** Generates a study plan for one step on the profile's learning path. */
+    /** Generates a study plan for one step on the profile's learning path that is not dropped. */
     suspend fun coachStep(profileId: Long, skillId: Int): StepCoaching {
-        val step = learningPath(profileId)?.steps?.firstOrNull { it.skillId == skillId }
+        val step = learningPath(profileId)?.steps?.firstOrNull { it.skillId == skillId && it.state != StepState.DROPPED }
             ?: throw NotFoundException("Skill $skillId is not a step on the learning path for profile $profileId")
         return stepCoach.coach(step)
     }
@@ -219,6 +220,34 @@ class LearningService(
 
     private fun Profile.withSkill(skill: ProfileSkill): Profile =
         copy(skills = skills.filterNot { it.skillId == skill.skillId } + skill).withStepStates()
+
+    /**
+     * Asks Claude to re-rank the open steps of the profile's learning path to suit the person's background, and stores
+     * the new order. If Claude fails or proposes an invalid order, the path keeps its order and the notice says why.
+     */
+    suspend fun reRankPath(profileId: Long): PathReRanking {
+        val path = learningPath(profileId) ?: throw ValidationException("Choose a goal before re-ranking the learning path")
+        if (path.openSteps.size < 2) {
+            throw ValidationException("Re-ranking needs at least two open steps on the learning path")
+        }
+        val result = pathReRanker.reRank(getProfile(profileId), path)
+        if (result is LlmResult.Failed) return path.keptWith(result.failure.reason.replaceFirstChar { it.uppercase() })
+        val steps = (result as LlmResult.Answer).value
+        // The call takes seconds: check again, so a level or goal changed meanwhile is neither lost nor re-ranked blindly.
+        var changed: LearningPath? = null
+        val profile = updateProfile(profileId) { stored ->
+            val current = stored.withCurrentPath()
+            val goal = goalOf(current)
+            if (goal == path.goal && current.path == path.steps) return@updateProfile current.copy(path = steps)
+            changed = goal?.let { learningPathOf(it, current.path) } ?: path
+            current
+        }
+        changed?.let { return it.keptWith("The learning path changed while Claude was answering") }
+        return PathReRanking(ReRankSource.LLM, learningPathOf(path.goal, profile.path))
+    }
+
+    private fun LearningPath.keptWith(reason: String) =
+        PathReRanking(ReRankSource.FALLBACK, this, notice = "$reason. The path keeps its order.")
 
     private fun Profile.withStepStates(): Profile = copy(path = path.withStatesFor(this))
 

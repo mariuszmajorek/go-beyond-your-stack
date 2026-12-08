@@ -166,7 +166,20 @@ fun Route.pageRoutes(service: LearningService) {
 
     get("/profiles/{id}/path") {
         val profile = service.getProfile(call.profileId())
-        call.respondHtml { pathPage(service.graph, profile, service.learningPath(profile.id), call.error()) }
+        call.respondHtml {
+            pathPage(service.graph, profile, service.learningPath(profile.id), call.error(), notice = call.request.queryParameters["notice"])
+        }
+    }
+
+    post("/profiles/{id}/path/re-rank") {
+        val id = call.profileId()
+        call.formAction("/profiles/$id/path") {
+            val reRanking = service.reRankPath(id)
+            when (reRanking.source) {
+                ReRankSource.LLM -> "/profiles/$id/path"
+                ReRankSource.FALLBACK -> "/profiles/$id/path?notice=${reRanking.notice.orEmpty().encodeURLParameter()}"
+            }
+        }
     }
 
     get("/profiles/{id}/path/steps/{skillId}/coach") {
@@ -373,12 +386,14 @@ private fun FlowContent.undoButton(profileId: Long, skillId: Int) =
         button { +"Undo" }
     }
 
+/** [notice] is the reason a re-rank kept the path's order, if one just did. */
 private fun HTML.pathPage(
     graph: SkillGraph,
     profile: Profile,
     path: LearningPath?,
     error: String?,
     diff: PathDiff? = null,
+    notice: String? = null,
 ) = page("Learning path", error) {
     p { a("/profiles/${profile.id}") { +"← ${profile.name}" } }
     h1 { +"Learning path" }
@@ -386,8 +401,12 @@ private fun HTML.pathPage(
         p { +"No goal yet. "; a("/profiles/${profile.id}/goals") { +"Choose a goal" } }
         return@page
     }
-    p { +"For "; strong { +path.goal.name }; +" (${path.goal.kind.label}). Parent skills come first, then the smallest level gaps." }
+    p {
+        +"For "; strong { +path.goal.name }; +" (${path.goal.kind.label}). "
+        +"Parent skills always come before their children; by default the smallest level gaps come first."
+    }
     if (diff != null) pathChangeSummary(graph, diff)
+    notice?.let { fallbackNotice(it) }
     if (path.steps.isEmpty()) {
         p { +"No steps: every required skill is at its target level." }
         return@page
@@ -397,6 +416,12 @@ private fun HTML.pathPage(
     }
     p { strong { +"Progress: " }; +"${path.progress.done} of ${path.progress.total} steps done" }
     val pendingEvidence = profile.evidence.filter { it.awaitingReview }.groupBy { it.skillId }
+    if (path.openSteps.size >= 2) {
+        form("/profiles/${profile.id}/path/re-rank", method = FormMethod.post) {
+            +"Claude can re-rank the open steps to suit your skills and experience. "
+            button { +"Re-rank for me" }
+        }
+    }
     ol("path") {
         for (step in path.steps.filter { it.state != StepState.DROPPED }) {
             val isNext = step == path.nextStep

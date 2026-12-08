@@ -84,6 +84,9 @@ fun Route.apiRoutes(service: LearningService) = route("/api") {
             get("/path/steps/{skillId}/coach") {
                 call.respond(service.coachStep(call.profileId(), call.skillId()))
             }
+            post("/path/re-rank") {
+                call.respond(service.reRankPath(call.profileId()))
+            }
             put("/path/steps/{skillId}/level") {
                 val request = call.receive<LevelRequest>()
                 call.respond(service.recordLevel(call.profileId(), call.skillId(), request.level))
