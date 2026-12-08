@@ -1,6 +1,8 @@
 package beyond
 
+import org.jetbrains.exposed.v1.jdbc.Query
 import org.jetbrains.exposed.v1.core.ReferenceOption
+import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.Table
 import org.jetbrains.exposed.v1.core.dao.id.LongIdTable
@@ -30,21 +32,16 @@ private object ProfileSkills : Table("profile_skills") {
 /** Postgres adapter for the ProfileRepository port. The schema is owned by Flyway migrations. */
 class PostgresProfileRepository(private val db: Database) : ProfileRepository {
     override fun all(): List<Profile> = transaction(db) {
-        val skillsByProfile = ProfileSkills.selectAll()
-            .orderBy(ProfileSkills.position to SortOrder.ASC)
+        val skillsByProfile = ProfileSkills.selectAll().inOrder()
             .groupBy({ it[ProfileSkills.profileId].value }, ::toSkill)
         Profiles.selectAll().orderBy(Profiles.id to SortOrder.ASC).map { row ->
-            val id = row[Profiles.id].value
-            Profile(id, row[Profiles.name], row[Profiles.totalYears], skillsByProfile[id].orEmpty())
+            row.toProfile(skillsByProfile[row[Profiles.id].value].orEmpty())
         }
     }
 
     override fun find(id: Long): Profile? = transaction(db) {
         val row = Profiles.selectAll().where { Profiles.id eq id }.singleOrNull() ?: return@transaction null
-        val skills = ProfileSkills.selectAll().where { ProfileSkills.profileId eq id }
-            .orderBy(ProfileSkills.position to SortOrder.ASC)
-            .map(::toSkill)
-        Profile(id, row[Profiles.name], row[Profiles.totalYears], skills)
+        row.toProfile(ProfileSkills.selectAll().where { ProfileSkills.profileId eq id }.inOrder().map(::toSkill))
     }
 
     override fun create(name: String): Profile = transaction(db) {
@@ -69,6 +66,11 @@ class PostgresProfileRepository(private val db: Database) : ProfileRepository {
         }
     }
 
-    private fun toSkill(row: org.jetbrains.exposed.v1.core.ResultRow) =
+    private fun Query.inOrder() = orderBy(ProfileSkills.position to SortOrder.ASC)
+
+    private fun ResultRow.toProfile(skills: List<ProfileSkill>) =
+        Profile(this[Profiles.id].value, this[Profiles.name], this[Profiles.totalYears], skills)
+
+    private fun toSkill(row: ResultRow) =
         ProfileSkill(row[ProfileSkills.skillId], row[ProfileSkills.level].toInt(), row[ProfileSkills.years])
 }

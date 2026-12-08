@@ -41,6 +41,7 @@ class LearningServiceTest {
         val profile = service.createProfile("Backend dev")
 
         shouldThrow<ValidationException> { service.setSkill(profile.id, skillId = 999_999, level = 2, years = 1) }
+        shouldThrow<ValidationException> { service.removeSkill(profile.id, skillId = 999_999) }
     }
 
     @Test

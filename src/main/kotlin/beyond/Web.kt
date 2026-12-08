@@ -43,4 +43,4 @@ internal fun RoutingCall.profileId(): Long =
     parameters["id"]?.toLongOrNull() ?: throw NotFoundException("Profile ${parameters["id"]} not found")
 
 internal fun RoutingCall.skillId(): Int =
-    parameters["skillId"]?.toIntOrNull() ?: throw ValidationException("Skill ${parameters["skillId"]} is not in the skill graph")
+    parameters["skillId"]?.toIntOrNull() ?: throw ValidationException("Skill id must be a number, got ${parameters["skillId"]}")

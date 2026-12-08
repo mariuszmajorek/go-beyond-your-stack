@@ -1,5 +1,6 @@
 package beyond
 
+import io.ktor.http.Parameters
 import io.ktor.http.encodeURLParameter
 import io.ktor.server.html.respondHtml
 import io.ktor.server.request.receiveParameters
@@ -39,7 +40,7 @@ import kotlinx.html.ul
 import kotlinx.html.unsafe
 
 /** Human-readable meaning of each level, shown wherever a level is picked. */
-val LEVEL_NAMES = listOf("0 – none", "1 – aware", "2 – working", "3 – proficient", "4 – expert")
+val LEVEL_NAMES = listOf("0 – None", "1 – Beginner", "2 – Intermediate", "3 – Advanced", "4 – Expert")
 
 /** Server-rendered pages. Forms post back and redirect (POST/redirect/GET); errors come back as ?error=. */
 fun Route.pageRoutes(service: LearningService) {
@@ -92,14 +93,16 @@ fun Route.pageRoutes(service: LearningService) {
 
     post("/profiles/{id}/skills/{skillId}/delete") {
         val id = call.profileId()
-        service.removeSkill(id, call.skillId())
-        call.respondRedirect("/profiles/$id")
+        call.formAction("/profiles/$id") {
+            service.removeSkill(id, call.skillId())
+            "/profiles/$id"
+        }
     }
 }
 
 private fun invalid(message: String): Nothing = throw ValidationException(message)
 
-private fun io.ktor.http.Parameters.int(name: String): Int =
+private fun Parameters.int(name: String): Int =
     this[name]?.trim()?.toIntOrNull() ?: invalid("${name.replaceFirstChar { it.uppercase() }} must be a number")
 
 private fun RoutingCall.error(): String? = request.queryParameters["error"]

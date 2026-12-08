@@ -25,7 +25,7 @@ class LearningService(private val profiles: ProfileRepository, val graph: SkillG
 
     /** Adds the skill to the profile, or edits it if the profile already has it. */
     fun setSkill(profileId: Long, skillId: Int, level: Int, years: Int): Profile {
-        if (skillId !in graph) throw ValidationException("Skill $skillId is not in the skill graph")
+        requireInGraph(skillId)
         if (level !in MIN_LEVEL..MAX_LEVEL) throw ValidationException("Level must be between $MIN_LEVEL and $MAX_LEVEL, got $level")
         requireYears(years)
         val profile = getProfile(profileId)
@@ -34,8 +34,13 @@ class LearningService(private val profiles: ProfileRepository, val graph: SkillG
     }
 
     fun removeSkill(profileId: Long, skillId: Int): Profile {
+        requireInGraph(skillId)
         val profile = getProfile(profileId)
         return profile.copy(skills = profile.skills.filterNot { it.skillId == skillId }).also(profiles::save)
+    }
+
+    private fun requireInGraph(skillId: Int) {
+        if (skillId !in graph) throw ValidationException("Skill $skillId is not in the skill graph")
     }
 
     private fun requireYears(years: Int) {

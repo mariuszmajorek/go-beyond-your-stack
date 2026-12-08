@@ -52,7 +52,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** Kotlin with Ktor, kotlinx.html for views, kotlinx.serialization for JSON.
 - **Why:** Ktor is the Kotlin-native, coroutine-first option; the HTML DSL keeps views type-safe and in Kotlin. Spring Boot was rejected as reading like Java-in-Kotlin. Trade-off: Gradle/JVM setup cost.
 - **Agent's role:** agent recommended Go; I overruled it and chose Kotlin, then picked Ktor from the agent's Kotlin shortlist.
-- **Commits:** pending
+- **Commits:** aa1c447 (walking skeleton, #2), plus its review fixes
 - **Looking back:** to fill in at the end.
 
 ### D2. Server-rendered web UI over a JSON API
@@ -64,7 +64,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** HTML pages rendered by the server, backed by JSON endpoints; no SPA framework.
 - **Why:** demos clearly and keeps all code in one stack. Trade-off: less interactive than an SPA.
 - **Agent's role:** agent proposed it; I accepted.
-- **Commits:** pending
+- **Commits:** aa1c447 (walking skeleton, #2), plus its review fixes
 - **Looking back:** to fill in at the end.
 
 ### D3. PostgreSQL in Docker, accessed with Exposed and Flyway; profiles without auth
@@ -76,7 +76,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** PostgreSQL via `docker compose up db`, Exposed DSL, Flyway migrations. Several seeded profiles picked from a list, no login.
 - **Why:** Postgres is the realistic production choice; Exposed is the idiomatic Kotlin pairing; Flyway keeps schema in plain SQL. Auth isn't scored. Trade-off: Docker is required to run it.
 - **Agent's role:** agent recommended SQLite; I overruled it in favour of Postgres. Agent's Exposed + Flyway pick accepted.
-- **Commits:** pending
+- **Commits:** aa1c447 (walking skeleton, #2), plus its review fixes
 - **Looking back:** to fill in at the end.
 
 ### D4. Hybrid goal catalog: curated goals as source of truth, LLM for free-text goals
@@ -172,7 +172,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** unit tests on gap/path/progress logic, fake LLM for failure paths, one Testcontainers Postgres test. `docker compose up db` then `./gradlew run`.
 - **Why:** covers the logic judges care about at low cost; a fast dev loop. Trade-off: thin UI coverage.
 - **Agent's role:** agent proposed; I accepted.
-- **Commits:** pending
+- **Commits:** aa1c447 (walking skeleton, #2), plus its review fixes
 - **Looking back:** to fill in at the end.
 
 ## Anything else
