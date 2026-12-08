@@ -15,6 +15,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class TotalYearsRequest(val totalYears: Int?)
 @Serializable data class SkillRequest(val level: Int, val years: Int)
 @Serializable data class GoalRequest(val goalId: String)
+@Serializable data class AddedGapRequest(val targetLevel: Int)
 
 /** JSON API: the same profile operations as the HTML pages. */
 fun Route.apiRoutes(service: LearningService) = route("/api") {
@@ -43,6 +44,16 @@ fun Route.apiRoutes(service: LearningService) = route("/api") {
             put("/goal") {
                 val request = call.receive<GoalRequest>()
                 call.respond(service.chooseGoal(call.profileId(), request.goalId))
+            }
+            put("/added-gaps/{skillId}") {
+                val request = call.receive<AddedGapRequest>()
+                call.respond(service.addGap(call.profileId(), call.skillId(), request.targetLevel))
+            }
+            put("/removed-gaps/{skillId}") {
+                call.respond(service.removeGap(call.profileId(), call.skillId()))
+            }
+            delete("/gap-overrides/{skillId}") {
+                call.respond(service.undoGapOverride(call.profileId(), call.skillId()))
             }
             get("/gaps") {
                 val id = call.profileId()

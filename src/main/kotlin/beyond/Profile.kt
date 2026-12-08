@@ -1,5 +1,6 @@
 package beyond
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -13,9 +14,25 @@ data class Profile(
     val skills: List<ProfileSkill> = emptyList(),
     /** The catalog goal the person is working towards; one at a time. */
     val goalId: String? = null,
+    /** Manual changes to the gaps, at most one per skill; they outlive recalculation and goal changes. */
+    val gapOverrides: List<GapOverride> = emptyList(),
 ) {
     /** The profile's level for a skill; [MIN_LEVEL] (None) when the profile doesn't have it. */
     fun levelOf(skillId: Int): Int = skills.firstOrNull { it.skillId == skillId }?.level ?: MIN_LEVEL
+}
+
+/** A person's manual decision about one skill's place in their gaps. */
+@Serializable
+sealed interface GapOverride {
+    val skillId: Int
+
+    /** The skill is a required skill with this target level, whether or not the goal requires it. */
+    @Serializable @SerialName("added")
+    data class Added(override val skillId: Int, val targetLevel: Int) : GapOverride
+
+    /** The skill is never a gap or met skill, even when the goal requires it. */
+    @Serializable @SerialName("removed")
+    data class Removed(override val skillId: Int) : GapOverride
 }
 
 /** Port: where profiles are stored. */

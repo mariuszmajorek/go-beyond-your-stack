@@ -22,7 +22,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.testcontainers.postgresql.PostgreSQLContainer
 
-/** The one end-to-end check: JSON API → LearningService → Postgres (profiles, goal, gaps), with a "restart" in the middle. */
+/** The one end-to-end check: JSON API → LearningService → Postgres (profiles, goal, gaps, gap overrides), with a "restart" in the middle. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ApiSmokeTest {
     private val postgres = PostgreSQLContainer("postgres:17").apply { start() }
@@ -71,6 +71,18 @@ class ApiSmokeTest {
                 contentType(ContentType.Application.Json); setBody(mapOf("goalId" to "astronaut"))
             }.status shouldBe HttpStatusCode.BadRequest
 
+            client.put("/api/profiles/$id/added-gaps/13") {
+                contentType(ContentType.Application.Json); setBody(mapOf("targetLevel" to 2))
+            }.status shouldBe HttpStatusCode.OK
+            client.put("/api/profiles/$id/added-gaps/14") {
+                contentType(ContentType.Application.Json); setBody(mapOf("targetLevel" to 3))
+            }.status shouldBe HttpStatusCode.OK
+            client.put("/api/profiles/$id/removed-gaps/75").status shouldBe HttpStatusCode.OK
+            client.delete("/api/profiles/$id/gap-overrides/14").status shouldBe HttpStatusCode.OK
+            client.put("/api/profiles/$id/added-gaps/13") {
+                contentType(ContentType.Application.Json); setBody(mapOf("targetLevel" to 9))
+            }.status shouldBe HttpStatusCode.BadRequest
+
             client.put("/api/profiles/$id/skills/92") {
                 contentType(ContentType.Application.Json); setBody(mapOf("level" to 5, "years" to 4))
             }.status shouldBe HttpStatusCode.BadRequest
@@ -88,11 +100,19 @@ class ApiSmokeTest {
             profile.totalYears shouldBe 6
             profile.skills shouldContainExactly listOf(ProfileSkill(skillId = 92, level = 3, years = 4))
             profile.goalId shouldBe "python-data"
+            profile.gapOverrides shouldContainExactly listOf(GapOverride.Added(13, 2), GapOverride.Removed(75))
 
             val analysis = client.get("/api/profiles/$id/gaps").body<GapAnalysis>()
             analysis.goal.id shouldBe "python-data"
             analysis.met shouldContainExactly listOf(RequiredSkill(skillId = 92, currentLevel = 3, targetLevel = 3))
-            analysis.gaps.map { it.skillId } shouldContainExactly listOf(75, 173, 167, 315)
+            analysis.gaps.map { it.skillId } shouldContainExactly listOf(173, 167, 315, 13)
+            analysis.removed.map { it.skillId } shouldContainExactly listOf(75)
+
+            client.put("/api/profiles/$id/goal") {
+                contentType(ContentType.Application.Json); setBody(mapOf("goalId" to "devops-engineer"))
+            }.status shouldBe HttpStatusCode.OK
+            val afterGoalChange = client.get("/api/profiles/$id/gaps").body<GapAnalysis>()
+            (afterGoalChange.gaps + afterGoalChange.met).single { it.skillId == 13 }.targetLevel shouldBe 2
             client.get("/api/profiles").body<List<Profile>>().map { it.id } shouldContainExactly listOf(id)
         }
     }

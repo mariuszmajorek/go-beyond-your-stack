@@ -62,7 +62,12 @@ Every operation the pages offer is also available as JSON. Errors come back as `
 | `DELETE /api/profiles/{id}/skills/{skillId}` | | Removes a skill |
 | `GET /api/goals` | | The goal catalog: each goal's kind and required skills with target levels |
 | `PUT /api/profiles/{id}/goal` | `{"goalId": "go-backend"}` | Chooses the profile's goal, replacing any earlier one |
-| `GET /api/profiles/{id}/gaps` | | Gap analysis for the profile's goal: `gaps` (below target level) and `met` |
+| `GET /api/profiles/{id}/gaps` | | Gap analysis for the profile's goal, after gap overrides: `gaps` (below target level), `met`, and `removed` (required skills the person removed) |
+| `PUT /api/profiles/{id}/added-gaps/{skillId}` | `{"targetLevel": 2}` | Gap override: makes any skill from the skill graph a required skill with this target level (1–4) |
+| `PUT /api/profiles/{id}/removed-gaps/{skillId}` | | Gap override: takes the skill out of the gaps |
+| `DELETE /api/profiles/{id}/gap-overrides/{skillId}` | | Undoes the skill's override, back to the goal's default |
+
+A profile keeps at most one gap override per skill (`gapOverrides` on the profile). Overrides are kept when the goal changes, and a removed skill stays removed if a later goal requires it.
 
 The goal catalog ships in `src/main/resources/goals.json`. The app refuses to start if a goal names a skill ID that is not in the skill graph, or a target level outside 1–4.
 

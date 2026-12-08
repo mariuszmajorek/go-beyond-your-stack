@@ -100,7 +100,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** level 0–4 (None to Expert) and years per skill, total years on the profile. A gap is current level < target level. Manual add/remove are stored as gap overrides that survive recalculation.
 - **Why:** levels make partial knowledge count; overrides cover "additional skills can be added or removed". Trade-off: self-assessed levels are subjective.
 - **Agent's role:** agent proposed; I accepted.
-- **Commits:** 7fbee25 (gap rule, #3), plus its review fixes; gap overrides pending (#4)
+- **Commits:** 7fbee25 (gap rule, #3), plus its review fixes; gap overrides (#4)
 - **Looking back:** to fill in at the end.
 
 ### D6. Path order: parent before child, then smallest gaps first
