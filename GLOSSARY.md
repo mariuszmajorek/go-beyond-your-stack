@@ -28,9 +28,19 @@ _Avoid_: Target, objective, ambition
 The curated set of goals, each listing the skills it requires with a target level.
 _Avoid_: Templates, presets
 
+**Free-text goal**:
+A goal the person describes in their own words; Claude maps it onto skills from the skill graph with target levels, and the person reviews the proposal before applying it.
+_Avoid_: Custom goal, AI goal
+
 **Target level**:
 The level a goal requires for one skill.
 _Avoid_: Required level, expected level
+
+### Claude
+
+**Fallback**:
+The deterministic result used when a call to Claude fails, times out or returns an invalid answer, shown with a notice saying why. For a free-text goal it is the nearest catalog goal.
+_Avoid_: Default, degraded mode
 
 ### Gap analysis
 

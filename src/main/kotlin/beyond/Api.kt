@@ -15,11 +15,17 @@ import kotlinx.serialization.Serializable
 @Serializable data class TotalYearsRequest(val totalYears: Int?)
 @Serializable data class SkillRequest(val level: Int, val years: Int)
 @Serializable data class GoalRequest(val goalId: String)
+@Serializable data class InterpretGoalRequest(val text: String)
+@Serializable data class FreeTextGoalRequest(val name: String, val requirements: List<Requirement>)
 
 /** JSON API: the same profile operations as the HTML pages. */
 fun Route.apiRoutes(service: LearningService) = route("/api") {
     get("/skills") { call.respond(service.graph.skills) }
     get("/goals") { call.respond(service.catalog.goals) }
+    post("/goals/interpret") {
+        val request = call.receive<InterpretGoalRequest>()
+        call.respond(service.interpretGoal(request.text))
+    }
 
     route("/profiles") {
         get { call.respond(service.listProfiles()) }
@@ -43,6 +49,10 @@ fun Route.apiRoutes(service: LearningService) = route("/api") {
             put("/goal") {
                 val request = call.receive<GoalRequest>()
                 call.respond(service.chooseGoal(call.profileId(), request.goalId))
+            }
+            put("/free-text-goal") {
+                val request = call.receive<FreeTextGoalRequest>()
+                call.respond(service.applyFreeTextGoal(call.profileId(), request.name, request.requirements))
             }
             get("/gaps") {
                 val id = call.profileId()

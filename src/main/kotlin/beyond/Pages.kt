@@ -51,6 +51,7 @@ private val GoalKind.label: String
         GoalKind.ROLE -> "Role"
         GoalKind.PROJECT -> "Project"
         GoalKind.NEW_STACK -> "New stack"
+        GoalKind.FREE_TEXT -> "Your own words"
     }
 
 /** Server-rendered pages. Forms post back and redirect (POST/redirect/GET); errors come back as ?error=. */
@@ -105,6 +106,30 @@ fun Route.pageRoutes(service: LearningService) {
     get("/profiles/{id}/goals") {
         val profile = service.getProfile(call.profileId())
         call.respondHtml { goalPickerPage(service.graph, service.catalog, profile, call.error()) }
+    }
+
+    get("/profiles/{id}/goals/interpret") {
+        val profile = service.getProfile(call.profileId())
+        val text = call.request.queryParameters["text"].orEmpty()
+        val interpretation = try {
+            service.interpretGoal(text)
+        } catch (e: ValidationException) {
+            return@get call.respondRedirect("/profiles/${profile.id}/goals?error=${e.message.orEmpty().encodeURLParameter()}")
+        }
+        call.respondHtml { goalProposalPage(service.graph, profile, interpretation) }
+    }
+
+    post("/profiles/{id}/free-text-goal") {
+        val id = call.profileId()
+        val form = call.receiveParameters()
+        call.formAction("/profiles/$id/goals") {
+            val requirements = form.getAll("skill").orEmpty().map { raw ->
+                val skillId = raw.toIntOrNull() ?: invalid("Skill id must be a number, got $raw")
+                Requirement(skillId, form.int("level-$skillId"))
+            }
+            service.applyFreeTextGoal(id, form["name"].orEmpty(), requirements)
+            "/profiles/$id"
+        }
     }
 
     post("/profiles/{id}/goal") {
@@ -239,9 +264,20 @@ private fun HTML.goalPickerPage(graph: SkillGraph, catalog: GoalCatalog, profile
         p { a("/profiles/${profile.id}") { +"← ${profile.name}" } }
         h1 { +"Choose a goal" }
         p { +"One goal at a time: choosing a goal replaces the current one." }
+        section("goal") {
+            h2 { +"Describe it in your own words" }
+            p { +"Claude maps it onto skills from the skill graph with target levels; you review them before applying." }
+            form("/profiles/${profile.id}/goals/interpret", method = FormMethod.get) {
+                input(InputType.text, name = "text") {
+                    placeholder = "e.g. I want to build backend services in Go"; required = true; size = "50"
+                }
+                button { +"Propose skills" }
+            }
+        }
+        h2 { +"Or pick one from the catalog" }
         for (goal in catalog.goals) {
             section("goal") {
-                h2 { +goal.name; +" "; span("kind") { +goal.kind.label } }
+                h3 { +goal.name; +" "; span("kind") { +goal.kind.label } }
                 ul {
                     for (requirement in goal.requirements) {
                         li { +"${graph.label(requirement.skillId)}: ${LEVEL_NAMES[requirement.targetLevel]}" }
@@ -256,11 +292,69 @@ private fun HTML.goalPickerPage(graph: SkillGraph, catalog: GoalCatalog, profile
         }
     }
 
-private fun FlowContent.levelSelect(selected: Int, formId: String? = null) = select {
-    name = "level"
+private fun HTML.goalProposalPage(graph: SkillGraph, profile: Profile, interpretation: GoalInterpretation) =
+    page("Review your goal", error = null) {
+        p { a("/profiles/${profile.id}/goals") { +"← Choose a goal" } }
+        h1 { +"Review your goal" }
+        p { +"You wrote: "; strong { +interpretation.text } }
+        val goal = interpretation.goal
+        when (interpretation.source) {
+            InterpretationSource.LLM -> {
+                p { +"Claude proposes these skills. Untick any you don't want and adjust target levels, then apply." }
+                form("/profiles/${profile.id}/free-text-goal", method = FormMethod.post) {
+                    label { +"Goal name " }
+                    input(InputType.text, name = "name") { value = goal.name; required = true; size = "40" }
+                    table {
+                        thead { tr { th { +"Keep" }; th { +"Skill" }; th { +"Target level" } } }
+                        for (requirement in goal.requirements) {
+                            tr {
+                                td {
+                                    input(InputType.checkBox, name = "skill") {
+                                        value = requirement.skillId.toString(); checked = true
+                                    }
+                                }
+                                td { +graph.label(requirement.skillId) }
+                                td { levelSelect(requirement.targetLevel, name = "level-${requirement.skillId}", levels = TARGET_LEVELS) }
+                            }
+                        }
+                    }
+                    button { +"Apply this goal" }
+                }
+            }
+            InterpretationSource.FALLBACK -> {
+                fallbackNotice(interpretation.notice.orEmpty())
+                h2 { +goal.name; +" "; span("kind") { +goal.kind.label } }
+                ul {
+                    for (requirement in goal.requirements) {
+                        li { +"${graph.label(requirement.skillId)}: ${LEVEL_NAMES[requirement.targetLevel]}" }
+                    }
+                }
+                form("/profiles/${profile.id}/goal", method = FormMethod.post) {
+                    input(InputType.hidden, name = "goalId") { value = goal.id }
+                    button { +"Choose this goal" }
+                }
+            }
+        }
+        p { a("/profiles/${profile.id}/goals") { +"Try different words or pick from the catalog" } }
+    }
+
+/** Shown wherever an LLM call failed and a deterministic result stands in; says why. Reused by every LLM feature. */
+fun FlowContent.fallbackNotice(reason: String) = p("notice") {
+    attributes["role"] = "status"
+    strong { +"Claude couldn't help this time. " }
+    +reason
+}
+
+private fun FlowContent.levelSelect(
+    selected: Int,
+    formId: String? = null,
+    name: String = "level",
+    levels: IntRange = MIN_LEVEL..MAX_LEVEL,
+) = select {
+    this.name = name
     formId?.let { attributes["form"] = it }
-    LEVEL_NAMES.forEachIndexed { level, label ->
-        option { value = level.toString(); this.selected = level == selected; +label }
+    for (level in levels) {
+        option { value = level.toString(); this.selected = level == selected; +LEVEL_NAMES[level] }
     }
 }
 
@@ -294,6 +388,7 @@ private fun HTML.page(heading: String, error: String?, content: FlowContent.() -
                 form { margin: .25rem 0; }
                 .goal { border: 1px solid #ddd; border-radius: 4px; padding: 0 1rem; margin-bottom: 1rem; }
                 .kind { font-size: .8rem; font-weight: normal; background: #eef; padding: .1rem .4rem; border-radius: 4px; }
+                .notice { background: #fff6dd; border: 1px solid #e8c766; padding: .5rem .75rem; border-radius: 4px; }
                 .error { background: #fde8e8; border: 1px solid #f5a3a3; padding: .5rem .75rem; border-radius: 4px; }
                 """.trimIndent()
             }

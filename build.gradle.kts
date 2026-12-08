@@ -26,6 +26,7 @@ dependencies {
     implementation("org.postgresql:postgresql:42.7.15")
     implementation("com.zaxxer:HikariCP:7.1.0")
     implementation("ch.qos.logback:logback-classic:1.6.8")
+    implementation("com.anthropic:anthropic-java:3.18.0")
 
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter")

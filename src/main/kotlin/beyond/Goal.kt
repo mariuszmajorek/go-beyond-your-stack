@@ -8,6 +8,9 @@ enum class GoalKind {
     @SerialName("role") ROLE,
     @SerialName("project") PROJECT,
     @SerialName("new_stack") NEW_STACK,
+
+    /** Described by the person in their own words and mapped onto the skill graph by Claude; never in the catalog. */
+    @SerialName("free_text") FREE_TEXT,
 }
 
 /** One skill a goal requires, with its target level. */

@@ -11,8 +11,10 @@ data class Profile(
     val name: String,
     val totalYears: Int? = null,
     val skills: List<ProfileSkill> = emptyList(),
-    /** The catalog goal the person is working towards; one at a time. */
+    /** The catalog goal the person is working towards. A profile has one goal at a time: this or [freeTextGoal]. */
     val goalId: String? = null,
+    /** The goal the person described in their own words and applied after review; null while [goalId] is set. */
+    val freeTextGoal: Goal? = null,
 ) {
     /** The profile's level for a skill; [MIN_LEVEL] (None) when the profile doesn't have it. */
     fun levelOf(skillId: Int): Int = skills.firstOrNull { it.skillId == skillId }?.level ?: MIN_LEVEL

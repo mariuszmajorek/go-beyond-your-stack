@@ -33,6 +33,16 @@ Settings come from the environment. The defaults match `compose.yaml`, so nothin
 | `DATABASE_USER` | `beyond` |
 | `DATABASE_PASSWORD` | unset (the local database trusts host connections) |
 | `PORT` | `8080` |
+| `ANTHROPIC_API_KEY` | unset: Claude is off and every LLM feature uses its fallback |
+| `LLM_MODEL` | `claude-haiku-5-5` |
+| `LLM_TIMEOUT_SECONDS` | `20` (per call) |
+| `FAKE_LLM_FAIL` | unset; `1` makes every call to Claude fail, to show the fallbacks |
+
+## Claude
+
+The app runs fully without an API key. With `ANTHROPIC_API_KEY` set, Claude (through the official Anthropic Java SDK) maps a goal written in your own words onto skills from the skill graph, which you review before applying. The key is read from the environment only; it is never stored or logged.
+
+Every call has a timeout, and Claude's answer must be JSON in a fixed shape that names only skills from the skill graph with target levels 1–4. If the call times out, fails, returns anything else, or there is no key, the page shows a notice with the reason and uses the nearest catalog goal instead.
 
 ## Tests
 
@@ -62,6 +72,8 @@ Every operation the pages offer is also available as JSON. Errors come back as `
 | `DELETE /api/profiles/{id}/skills/{skillId}` | | Removes a skill |
 | `GET /api/goals` | | The goal catalog: each goal's kind and required skills with target levels |
 | `PUT /api/profiles/{id}/goal` | `{"goalId": "go-backend"}` | Chooses the profile's goal, replacing any earlier one |
+| `POST /api/goals/interpret` | `{"text": "..."}` | Proposes a goal for free text: `source` is `llm`, or `fallback` with the nearest catalog goal and a `notice` saying why. Nothing is stored |
+| `PUT /api/profiles/{id}/free-text-goal` | `{"name": "...", "requirements": [{"skillId": 52, "targetLevel": 3}]}` | Applies a reviewed proposal as the profile's goal, replacing any earlier one |
 | `GET /api/profiles/{id}/gaps` | | Gap analysis for the profile's goal: `gaps` (below target level) and `met` |
 
 The goal catalog ships in `src/main/resources/goals.json`. The app refuses to start if a goal names a skill ID that is not in the skill graph, or a target level outside 1–4.
